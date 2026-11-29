@@ -14,7 +14,6 @@ import kotlinx.serialization.json.put
 import kotlinx.serialization.json.putJsonArray
 import kotlinx.serialization.json.putJsonObject
 import org.json.JSONObject
-import java.net.URLDecoder
 
 /**
  * Parses vless/vmess/trojan/ss share links and builds the minimal Xray
@@ -322,6 +321,10 @@ object XrayConfig {
                 val vmessPort = j.optInt("port", 0).takeIf { it != 0 }
                     ?: j.optString("port").toIntOrNull() ?: 0
                 if (vmessAddr.isEmpty() || vmessPort == 0) return null
+                // 1.0.7 (C-10): an empty id is a dead profile — the
+                // core rejects it at connect time, so reject it at
+                // import instead (same gate as the generic branch).
+                if (j.optString("id").isEmpty()) return null
                 return Parsed(
                     proto = "vmess",
                     addr = vmessAddr,
@@ -397,16 +400,26 @@ object XrayConfig {
             }.let { percentDecode(it) }
             val afterAt = if (atIdx < 0) effectiveRest else effectiveRest.substring(atIdx + 1)
             val hostPort = afterAt.substringBefore("?").substringBefore("/")
+            // 1.0.7 (C-17): an http:// URL with a path is a
+            // subscription URL, not a proxy — a proxy link never has
+            // a path. Reject it here so the caller falls through to
+            // addSubscription() instead of importing a fake server.
+            if (proto == "http") {
+                val pathPart = afterAt.substringBefore("?").substringAfter("/", "")
+                if (pathPart.isNotEmpty()) return null
+            }
             val query = afterAt.substringAfter("?", "")
             // 1.0.6 (PattNG P76, Hysteria2Fmt): a missing Hysteria2
             // port defaults to 443 instead of rejecting the link.
             val (addr, rawPort) = splitHostPort(hostPort)
             val port = if (rawPort != 0) rawPort else if (proto == "hysteria2") 443 else 0
             if (addr.isEmpty() || port == 0) return null
-            val q = query.split("&").mapNotNull {
-                val kv = it.split("=", limit = 2)
-                if (kv.size == 2) kv[0] to URLDecoder.decode(kv[1], "UTF-8") else null
-            }.toMap()
+            // 1.0.7 (C-10): an empty credential is a dead profile.
+            // socks/http and masque are credential-less by design
+            // (M8 / 1.0.6); hysteria2 is not gated — a server may
+            // legitimately run without auth.
+            if (proto in setOf("vless", "vmess", "trojan", "wg") && user.isEmpty()) return null
+            val q = parseQuery(query)
             val type = q["type"] ?: "tcp"
             // 1.0.6 (PattNG P76, MasqueFmt): MASQUE forces TLS +
             // network "masque"; alpn defaults to h3 and must be
@@ -565,6 +578,21 @@ object XrayConfig {
         return String(bytes.toByteArray(), Charsets.UTF_8)
     }
 
+    /**
+     * Query parsing for share links (1.0.7, C-9): percent-decode
+     * with [percentDecode], NOT URLDecoder — a '+' in a query value
+     * is a literal (base64 keys, paths), not a space, and a malformed
+     * '%' must not throw and kill the whole link. A segment without
+     * '=' is skipped; a value that fails to decode is kept as-is
+     * (percentDecode never throws, so one bad parameter can never
+     * take down an otherwise good link).
+     */
+    private fun parseQuery(query: String): Map<String, String> =
+        query.split("&").mapNotNull {
+            val kv = it.split("=", limit = 2)
+            if (kv.size == 2) kv[0] to percentDecode(kv[1]) else null
+        }.toMap()
+
     /** Base64 (URL-safe first, then standard) with padding repaired. */
     private fun b64decode(text: String): String? {
         val clean = text.trim().replace(Regex("\\s"), "")
@@ -595,7 +623,11 @@ object XrayConfig {
      */
     private fun parseSs(rest: String): Parsed? {
         val noFrag = rest.substringBefore("#")
-        if (noFrag.contains("plugin=")) return null
+        // 1.0.7 (C-24): plugin= is a QUERY key — checking the whole
+        // string rejected healthy links whose PASSWORD happened to
+        // contain the substring "plugin=".
+        val ssQuery = noFrag.substringAfter("?", "")
+        if (ssQuery.split("&").any { it.substringBefore("=") == "plugin" }) return null
         val noQuery = noFrag.substringBefore("?")
         val userInfo: String
         val hostPort: String
@@ -622,10 +654,7 @@ object XrayConfig {
         // 1.0.5 (PattNG finalMask): an SS link may carry
         // ?finalmask=... (our editor writes it); the query is
         // otherwise ignored, and other clients ignore it too.
-        val ssFinalMask = noFrag.substringAfter("?", "").split("&").mapNotNull {
-            val kv = it.split("=", limit = 2)
-            if (kv.size == 2) kv[0] to URLDecoder.decode(kv[1], "UTF-8") else null
-        }.toMap()["finalmask"] ?: ""
+        val ssFinalMask = parseQuery(noFrag.substringAfter("?", ""))["finalmask"] ?: ""
         return Parsed(
             proto = "ss",
             addr = addr,
@@ -1387,7 +1416,10 @@ object XrayConfig {
             }
             "proxy@$i" to ob
         }
-        if (members.isEmpty()) return null
+        // 1.0.7 (C-14): the doc promises null when fewer than two
+        // members survive — a one-member "autoselect" group is a
+        // pointless probe/switch loop, so fall back to direct.
+        if (members.size < 2) return null
         val tags = members.map { it.first }
         val memberOutbounds = members.map { it.second }
         val initial = initialTag?.takeIf { it in tags }
@@ -1485,6 +1517,13 @@ object XrayConfig {
             base
         }
         if (core.invalidListener != null || core.unreachableListener != null) return null
+        // 1.0.7 (A-6): a hand-written command that shares one port
+        // between two listeners can never come up — refuse the config
+        // instead of a bind error (or a hang, A-1) at connect time.
+        if (core.sharedPort != null) {
+            AppLog.w("XrayConfig", "Aether: two listeners share port ${core.sharedPort}")
+            return null
+        }
         if (AetherArgs.invalidPort(core) != null) return null
         // 1.0.1.2 (#107): the Aether listener and the local SOCKS
         // inbound would bind the same port — refuse the config
@@ -1578,6 +1617,13 @@ object XrayConfig {
             else -> base
         }
         if (core.invalidListener != null || core.unreachableListener != null) return null
+        // 1.0.7 (A-6): a hand-written command that shares one port
+        // between two listeners can never come up (same guard as
+        // buildAether above).
+        if (core.sharedPort != null) {
+            AppLog.w("XrayConfig", "Aether: two listeners share port ${core.sharedPort}")
+            return null
+        }
         if (AetherArgs.invalidPort(core) != null) return null
         // 1.0.1.18 (#107, chain path): the same guard as buildAether —
         // the Aether listener and the local SOCKS inbound must not
@@ -1916,9 +1962,12 @@ object XrayConfig {
         return root.toString()
     }
 
-    /** [tag] as written, or, when an earlier ECH outbound has it, its first number that no outbound has. */
+    /** [tag] as written, or, when an earlier ECH outbound or an existing outbound has it, its first number that no outbound has. */
     private fun freeEchTag(tag: String, usedTags: Set<String>, linkedTags: List<String>): String {
-        if (tag !in linkedTags) return tag
+        // 1.0.7 (C-15): the old guard only checked linkedTags, so a
+        // raw tag colliding with an EXISTING outbound was returned
+        // as-is and the caller then rejected the whole config.
+        if (tag !in linkedTags && tag !in usedTags) return tag
         var number = 2
         while ("$tag-$number" in linkedTags || "$tag-$number" in usedTags) number++
         return "$tag-$number"
