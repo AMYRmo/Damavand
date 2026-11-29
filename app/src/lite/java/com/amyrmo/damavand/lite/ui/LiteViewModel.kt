@@ -795,6 +795,10 @@ class LiteViewModel(app: Application) : AndroidViewModel(app) {
         // true forever. The try/finally below resets the state on every
         // exit path, like testAll does.
         testJob = viewModelScope.launch(Dispatchers.IO) {
+            // Declared BEFORE the try: a `finally` block cannot see
+            // variables declared inside the try (1.0.4 CI fix — the
+            // first push failed to compile on `results` here).
+            val results = java.util.concurrent.ConcurrentHashMap<String, Long>()
             try {
             val concurrency = try {
                 settings.realPingConcurrencyNow()
@@ -808,7 +812,6 @@ class LiteViewModel(app: Application) : AndroidViewModel(app) {
                 false
             }
             val semaphore = kotlinx.coroutines.sync.Semaphore(concurrency)
-            val results = java.util.concurrent.ConcurrentHashMap<String, Long>()
             val jobs = list.map { profile ->
                 launch {
                     semaphore.withPermit {
