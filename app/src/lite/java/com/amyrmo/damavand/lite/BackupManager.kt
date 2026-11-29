@@ -2,7 +2,6 @@ package com.amyrmo.damavand.lite
 
 import android.content.Context
 import kotlinx.coroutines.flow.first
-import kotlinx.coroutines.runBlocking
 import org.json.JSONArray
 import org.json.JSONObject
 import java.io.File
@@ -19,7 +18,10 @@ object BackupManager {
     private const val VERSION = 1
 
     /** Build the bundle JSON from the app's current data. */
-    fun exportJson(context: Context): String {
+    // 1.0.7 (D-1): suspend — the settings read used to runBlocking
+    // with no try around it, so a DataStore error killed the whole
+    // export. Callers already run on IO.
+    suspend fun exportJson(context: Context): String {
         val filesDir = context.filesDir
         fun read(name: String): JSONArray {
             return try {
@@ -38,7 +40,10 @@ object BackupManager {
             }
         }
         val settings = JSONObject()
-        runBlocking {
+        // 1.0.7 (D-1): a DataStore failure must not kill the whole
+        // export — the profiles/chains still back up; settings just
+        // stay out of the bundle.
+        runCatching {
             val store = SettingsStore(context)
             settings.put("kill_switch", store.killSwitchNow())
             settings.put("auto_connect", store.autoConnectNow())
@@ -242,7 +247,9 @@ object BackupManager {
      * used to report failure AFTER the live profiles were already
      * replaced, with no rollback.
      */
-    fun importJson(context: Context, text: String): Boolean {
+    // 1.0.7 (D-1): suspend, like exportJson — the settings apply
+    // used to runBlocking. The caller already runs on IO.
+    suspend fun importJson(context: Context, text: String): Boolean {
         return try {
             val bundle = JSONObject(text)
             if (bundle.optInt("version", 0) < 1) return false
@@ -339,7 +346,7 @@ object BackupManager {
                 }
             }
             if (settings != null) {
-                runBlocking {
+                runCatching {
                     val store = SettingsStore(context)
                     if (settings.has("kill_switch")) store.setKillSwitch(settings.getBoolean("kill_switch"))
                     if (settings.has("auto_connect")) store.setAutoConnect(settings.getBoolean("auto_connect"))
