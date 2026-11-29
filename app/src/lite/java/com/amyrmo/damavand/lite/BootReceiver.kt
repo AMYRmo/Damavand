@@ -22,25 +22,37 @@ import kotlinx.coroutines.runBlocking
 class BootReceiver : BroadcastReceiver() {
     override fun onReceive(context: Context, intent: Intent) {
         if (intent.action != Intent.ACTION_BOOT_COMPLETED) return
-        runBlocking {
-            val store = SettingsStore(context)
-            // No tunnel after this reboot (auto-start off, no selection
-            // left, or the selection no longer resolves): the tile and
-            // shortcuts must not keep showing the pre-reboot
-            // "connected" state (issue #85). Every early return below
-            // resets it first.
-            val selected = if (store.autoStartBootNow()) store.selectedProfileIdNow() else null
-            val svc = selected?.let { StartIntent.build(context, it) }
-            if (svc == null) {
-                resetTile(context)
-                return@runBlocking
-            }
+        // 1.0.7 (B-12/D-1): no runBlocking on the receiver thread —
+        // onReceive has a ~10 s ANR budget and the DataStore reads
+        // below can block it. goAsync() + a worker thread instead.
+        val pending = goAsync()
+        Thread({
             try {
-                context.startForegroundService(svc)
+                runBlocking {
+                    val store = SettingsStore(context)
+                    // No tunnel after this reboot (auto-start off, no selection
+                    // left, or the selection no longer resolves): the tile and
+                    // shortcuts must not keep showing the pre-reboot
+                    // "connected" state (issue #85). Every early return below
+                    // resets it first.
+                    val selected = if (store.autoStartBootNow()) store.selectedProfileIdNow() else null
+                    val svc = selected?.let { StartIntent.build(context, it) }
+                    if (svc == null) {
+                        resetTile(context)
+                        return@runBlocking
+                    }
+                    try {
+                        context.startForegroundService(svc)
+                    } catch (_: Exception) {
+                        resetTile(context)
+                    }
+                }
             } catch (_: Exception) {
                 resetTile(context)
+            } finally {
+                pending.finish()
             }
-        }
+        }, "lite-boot").start()
     }
 
     private fun resetTile(context: Context) {
