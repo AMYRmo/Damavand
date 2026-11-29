@@ -3,7 +3,6 @@ package com.amyrmo.damavand.lite.ui.screens
 import android.content.ClipData
 import android.content.ClipboardManager
 import android.content.Context
-import android.widget.Toast
 import androidx.compose.foundation.background
 import androidx.compose.foundation.border
 import androidx.compose.foundation.clickable
@@ -70,6 +69,7 @@ import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.text.style.TextDirection
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
+import com.amyrmo.damavand.lite.AppNotificationManager
 import com.amyrmo.damavand.lite.Profile
 import com.amyrmo.damavand.lite.R
 import com.amyrmo.damavand.lite.aether.AetherArgs
@@ -171,11 +171,7 @@ fun AetherAddDialog(vm: LiteViewModel, onDismiss: () -> Unit) {
         onSave = { name, settings ->
             vm.addAetherProfile(name, settings) { profile ->
                 if (profile != null) {
-                    Toast.makeText(
-                        context,
-                        context.getString(R.string.manual_added),
-                        Toast.LENGTH_SHORT
-                    ).show()
+                    AppNotificationManager.show(context.getString(R.string.manual_added))
                     onDismiss()
                 }
             }
@@ -793,7 +789,7 @@ private fun AetherKeysDialog(vm: LiteViewModel, profiles: List<Profile>, onDismi
     LaunchedEffect(Unit) { vm.loadAetherKeys() }
     LaunchedEffect(notice) {
         notice?.let {
-            Toast.makeText(context, it, Toast.LENGTH_SHORT).show()
+            AppNotificationManager.show(it)
             vm.clearAetherKeysNotice()
         }
     }
@@ -1374,7 +1370,7 @@ private fun AetherLogPanel(log: List<String>) {
                 onClick = {
                     val clipboard = context.getSystemService(Context.CLIPBOARD_SERVICE) as? ClipboardManager
                     clipboard?.setPrimaryClip(ClipData.newPlainText("log", log.joinToString("\n")))
-                    Toast.makeText(context, context.getString(R.string.aether_log_copy), Toast.LENGTH_SHORT).show()
+                    AppNotificationManager.show(context.getString(R.string.aether_log_copy))
                 },
                 enabled = log.isNotEmpty(),
             ) {
