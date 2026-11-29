@@ -41,7 +41,6 @@ import com.amyrmo.damavand.lite.ui.theme.LiteColors
 import com.amyrmo.damavand.lite.ui.theme.Vazirmatn
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.launch
-import kotlinx.coroutines.runBlocking
 import kotlinx.coroutines.withContext
 
 /** One profile the Tasker setting can start or stop, by the guid Tasker stores. */
@@ -70,7 +69,9 @@ class TaskerActivity : ComponentActivity() {
     override fun onCreate(savedInstanceState: Bundle?) {
         super.onCreate(savedInstanceState)
         // The theme follows the stored mode, as in MainActivity.
-        val themeMode = runBlocking { SettingsStore(applicationContext).themeModeNow() }
+        // 1.0.7 (D-1): no runBlocking on the main thread — the mode
+        // comes from LiteApp's process-start cache.
+        val themeMode = com.amyrmo.damavand.lite.LiteApp.startupThemeMode
         val systemDark = (resources.configuration.uiMode and android.content.res.Configuration.UI_MODE_NIGHT_MASK) ==
             android.content.res.Configuration.UI_MODE_NIGHT_YES
         LiteColors.applyDark(when (themeMode) { "light" -> false; "dark" -> true; else -> systemDark })
