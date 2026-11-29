@@ -125,6 +125,21 @@ object XrayConfig {
         // the mlkem768 strings 3x-ui writes after Generate).
         val encryption: String = "",
         val customJson: String = "",
+        // 1.0.5 (PattNG KCP): KCP tuning from the link/editor —
+        // PattNG's KcpSettingsBean (mtu/tti from the profile, the
+        // rest defaults) + the KCP seed, which becomes the
+        // mkcp-legacy mask's value (empty = no seed).
+        val kcpMtu: String = "",
+        val kcpTti: String = "",
+        val kcpSeed: String = "",
+        // 1.0.5 (PattNG finalMask): the profile's hand-written
+        // finalMask JSON (fragment/noise/quicParams), emitted
+        // verbatim — it replaces any generated mask, like PattNG's
+        // CoreOutboundBuilder (generated masks are overwritten).
+        val finalMaskJson: String = "",
+        // 1.0.5 (PattNG VMess): the VMess security ("scy") — the old
+        // code hardcoded "auto" in the outbound.
+        val vmessSecurity: String = "auto",
     )
 
     fun parse(link: String): Parsed? {
@@ -211,6 +226,13 @@ object XrayConfig {
                     pinnedCA256 = j.optString("pcs"),
                     mldsa65Verify = j.optString("pqv"),
                     spiderX = j.optString("spx"),
+                    // 1.0.5 (PattNG): VMess security + KCP/finalMask
+                    // extras our own editor writes into the JSON.
+                    vmessSecurity = j.optString("scy", "auto"),
+                    kcpMtu = j.optString("kcpMtu"),
+                    kcpTti = j.optString("kcpTti"),
+                    kcpSeed = j.optString("seed"),
+                    finalMaskJson = j.optString("finalMask"),
                 )
             }
             // SOCKS / HTTP may arrive as base64(user:pass@host:port).
@@ -317,6 +339,15 @@ object XrayConfig {
                 hyInsecure = q["insecure"] ?: "",
                 // 1.0.2: salamander obfs password (obfs-password).
                 obfsPassword = q["obfs-password"] ?: "",
+                // 1.0.5 (PattNG KCP): mtu/tti/seed for KCP links.
+                // Panels rarely carry them — the PattNG defaults
+                // apply then. `mtu`/`tti` are read only for KCP
+                // (WireGuard reads `mtu` for itself).
+                kcpMtu = q["kcpMtu"] ?: if (type == "kcp") q["mtu"] ?: "" else "",
+                kcpTti = q["kcpTti"] ?: if (type == "kcp") q["tti"] ?: "" else "",
+                kcpSeed = q["seed"] ?: "",
+                // 1.0.5 (PattNG finalMask): raw finalMask JSON on the link.
+                finalMaskJson = q["finalmask"] ?: "",
             )
         } catch (_: Exception) {
             null
@@ -430,6 +461,13 @@ object XrayConfig {
         val password = userInfo.substringAfter(":", "")
         val (addr, port) = splitHostPort(hostPort.substringBefore("/"))
         if (method.isEmpty() || password.isEmpty() || addr.isEmpty() || port == 0) return null
+        // 1.0.5 (PattNG finalMask): an SS link may carry
+        // ?finalmask=... (our editor writes it); the query is
+        // otherwise ignored, and other clients ignore it too.
+        val ssFinalMask = noFrag.substringAfter("?", "").split("&").mapNotNull {
+            val kv = it.split("=", limit = 2)
+            if (kv.size == 2) kv[0] to URLDecoder.decode(kv[1], "UTF-8") else null
+        }.toMap()["finalmask"] ?: ""
         return Parsed(
             proto = "ss",
             addr = addr,
@@ -443,6 +481,7 @@ object XrayConfig {
             flow = "",
             serviceName = "",
             alpn = "",
+            finalMaskJson = ssFinalMask,
         )
     }
 
@@ -505,6 +544,15 @@ object XrayConfig {
                     if (p.mldsa65Verify.isNotEmpty()) put("mldsa65Verify", p.mldsa65Verify)
                 }
             }
+            // 1.0.5 (PattNG finalMask): generated masks are collected
+            // across the branches below and emitted once, so tcp +
+            // udp share one finalmask object (the old code emitted
+            // tcp only, and a second putJsonObject("finalmask")
+            // would have overwritten it). The profile's own
+            // finalMask JSON, when set, replaces all of them —
+            // exactly like PattNG's CoreOutboundBuilder.
+            val tcpMasks = mutableListOf<JsonObject>()
+            val udpMasks = mutableListOf<JsonObject>()
             // 3.2.16 (#49): Fragment (3.1.0) split the TLS hello so DPI
             // sees noise — but the pinned core has NO streamSettings
             // .fragment key (its StreamConfig carries `finalmask`,
@@ -513,16 +561,12 @@ object XrayConfig {
             // finalmask: packets "tlshello", length/delay ranges
             // (infra/conf/transport_finalmask.go, FragmentMask).
             if (settings.fragmentEnabled) {
-                putJsonObject("finalmask") {
-                    putJsonArray("tcp") {
-                        add(buildJsonObject {
-                            put("type", "fragment")
-                            putJsonObject("settings") {
-                                put("packets", "tlshello")
-                                put("length", "100-200")
-                                put("delay", "10-20")
-                            }
-                        })
+                tcpMasks += buildJsonObject {
+                    put("type", "fragment")
+                    putJsonObject("settings") {
+                        put("packets", "tlshello")
+                        put("length", "100-200")
+                        put("delay", "10-20")
                     }
                 }
             }
@@ -597,6 +641,65 @@ object XrayConfig {
                     // that link behaves differently needs an on-device
                     // check — see the 1.0.1.2 notes.
                     put("multiMode", p.grpcMode == "multi")
+                }
+                // 1.0.5 (PattNG KCP): kcpSettings with PattNG's
+                // defaults (KcpSettingsBean: mtu 1350, tti 50,
+                // uplink 12, downlink 100, congestion false,
+                // buffers 1) — only mtu/tti come from the profile.
+                // The KCP header + seed are finalmask UDP masks
+                // (mkcp-legacy), the seed mask first, like PattNG's
+                // CoreOutboundBuilder. The fork's MkcpLegacy Build:
+                // empty header + value = AES-128-GCM seed, empty
+                // header + empty value = no-op; "wechat-video" maps
+                // to "wechat"; any other header fails the whole
+                // config, so unknown values are dropped here.
+                "kcp" -> {
+                    putJsonObject("kcpSettings") {
+                        put("mtu", p.kcpMtu.toIntOrNull() ?: 1350)
+                        put("tti", p.kcpTti.toIntOrNull() ?: 50)
+                        put("uplinkCapacity", 12)
+                        put("downlinkCapacity", 100)
+                        put("congestion", false)
+                        put("readBufferSize", 1)
+                        put("writeBufferSize", 1)
+                    }
+                    val header = p.headerType.lowercase()
+                        .let { if (it == "wechat-video") "wechat" else it }
+                    if (header in setOf("dns", "dtls", "srtp", "utp", "wechat", "wireguard")) {
+                        udpMasks += buildJsonObject {
+                            put("type", "mkcp-legacy")
+                            putJsonObject("settings") {
+                                put("header", header)
+                                if (header == "dns") put("value", p.host.ifEmpty { p.sni })
+                            }
+                        }
+                    }
+                    // Seed mask first (PattNG reverses [header, seed]).
+                    udpMasks.add(
+                        0,
+                        buildJsonObject {
+                            put("type", "mkcp-legacy")
+                            if (p.kcpSeed.isNotEmpty()) {
+                                putJsonObject("settings") { put("value", p.kcpSeed) }
+                            }
+                        }
+                    )
+                }
+            }
+            // 1.0.5 (PattNG finalMask): the profile's own finalMask
+            // JSON wins over every generated mask; otherwise emit
+            // the collected tcp/udp masks. An unparseable value
+            // falls back to the generated masks, never to a broken
+            // config.
+            val customMask = p.finalMaskJson.takeIf { it.isNotBlank() }?.let { raw ->
+                runCatching { Json.parseToJsonElement(raw) }.getOrNull() as? JsonObject
+            }
+            if (customMask != null) {
+                put("finalmask", customMask)
+            } else if (tcpMasks.isNotEmpty() || udpMasks.isNotEmpty()) {
+                putJsonObject("finalmask") {
+                    if (tcpMasks.isNotEmpty()) putJsonArray("tcp") { tcpMasks.forEach { add(it) } }
+                    if (udpMasks.isNotEmpty()) putJsonArray("udp") { udpMasks.forEach { add(it) } }
                 }
             }
         }
@@ -686,7 +789,10 @@ object XrayConfig {
                                 add(buildJsonObject {
                                     put("id", p.id)
                                     put("alterId", 0)
-                                    put("security", "auto")
+                                    // 1.0.5 (PattNG VMess): the security
+                                    // from the link/editor ("scy") — the
+                                    // old code hardcoded "auto".
+                                    put("security", p.vmessSecurity.ifEmpty { "auto" })
                                 })
                             }
                         })
@@ -800,7 +906,16 @@ object XrayConfig {
                         put("version", 2)
                         put("auth", p.id)
                     }
-                    if (p.obfsPassword.isNotEmpty()) {
+                    // 1.0.5 (PattNG finalMask): the profile's own
+                    // finalMask JSON replaces the salamander mask —
+                    // same rule as streamSettings(). An unparseable
+                    // value falls back to the salamander mask.
+                    val customMask = p.finalMaskJson.takeIf { it.isNotBlank() }?.let { raw ->
+                        runCatching { Json.parseToJsonElement(raw) }.getOrNull() as? JsonObject
+                    }
+                    if (customMask != null) {
+                        put("finalmask", customMask)
+                    } else if (p.obfsPassword.isNotEmpty()) {
                         putJsonObject("finalmask") {
                             putJsonArray("udp") {
                                 add(buildJsonObject {
