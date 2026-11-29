@@ -1,7 +1,6 @@
 package com.amyrmo.damavand.lite.ui.screens
 
 import android.util.Base64
-import android.widget.Toast
 import androidx.compose.foundation.horizontalScroll
 import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.foundation.layout.Arrangement
@@ -21,20 +20,25 @@ import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableStateMapOf
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
+import androidx.compose.runtime.rememberCoroutineScope
 import androidx.compose.runtime.setValue
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.res.stringResource
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
+import com.amyrmo.damavand.lite.AppNotificationManager
+import com.amyrmo.damavand.lite.CertPinFetcher
 import com.amyrmo.damavand.lite.Profile
 import com.amyrmo.damavand.lite.R
 import com.amyrmo.damavand.lite.XrayConfig
 import com.amyrmo.damavand.lite.ui.LiteViewModel
+import com.amyrmo.damavand.lite.ui.screens.editors.CustomOutboundEditor
 import com.amyrmo.damavand.lite.ui.screens.editors.EditorCtx
 import com.amyrmo.damavand.lite.ui.screens.editors.Hysteria2Editor
 import com.amyrmo.damavand.lite.ui.screens.editors.ManualChip
 import com.amyrmo.damavand.lite.ui.screens.editors.ManualField
+import com.amyrmo.damavand.lite.ui.screens.editors.MasqueEditor
 import com.amyrmo.damavand.lite.ui.screens.editors.SocksHttpEditor
 import com.amyrmo.damavand.lite.ui.screens.editors.SsEditor
 import com.amyrmo.damavand.lite.ui.screens.editors.TrojanEditor
@@ -43,6 +47,9 @@ import com.amyrmo.damavand.lite.ui.screens.editors.VmessEditor
 import com.amyrmo.damavand.lite.ui.screens.editors.WgEditor
 import com.amyrmo.damavand.lite.ui.theme.LiteColors
 import com.amyrmo.damavand.lite.ui.theme.Vazirmatn
+import kotlinx.coroutines.Dispatchers
+import kotlinx.coroutines.launch
+import kotlinx.coroutines.withContext
 import org.json.JSONObject
 import java.net.URLEncoder
 
@@ -83,11 +90,7 @@ fun ManualConfigDialog(vm: LiteViewModel, onDismiss: () -> Unit) {
         onSave = { _, link, done ->
             vm.addManualLink(link) { ok ->
                 if (ok) {
-                    Toast.makeText(
-                        context,
-                        context.getString(R.string.manual_added),
-                        Toast.LENGTH_SHORT
-                    ).show()
+                    AppNotificationManager.show(context.getString(R.string.manual_added))
                 }
                 done(ok)
             }
@@ -154,6 +157,11 @@ private fun fieldsFromParsed(p: XrayConfig.Parsed, name: String): Map<String, St
             f["kcpMtu"] = p.kcpMtu
             f["kcpTti"] = p.kcpTti
             f["finalmask"] = p.finalMaskJson
+            // 1.0.6 (PattNG P76): curve preferences, session
+            // resumption, TCP user timeout.
+            f["cp"] = p.curvePreferences
+            f["esr"] = if (p.enableSessionResumption) "1" else "0"
+            f["tut"] = p.tcpUserTimeout.takeIf { it > 0 }?.toString() ?: ""
             if (p.proto == "vless") f["encryption"] = p.encryption
             else f["vmessSecurity"] = p.vmessSecurity
         }
@@ -174,15 +182,25 @@ private fun fieldsFromParsed(p: XrayConfig.Parsed, name: String): Map<String, St
             f["spx"] = p.spiderX
             f["pqv"] = p.mldsa65Verify
             f["finalmask"] = p.finalMaskJson
+            // 1.0.6 (PattNG P76): cp/esr/tut.
+            f["cp"] = p.curvePreferences
+            f["esr"] = if (p.enableSessionResumption) "1" else "0"
+            f["tut"] = p.tcpUserTimeout.takeIf { it > 0 }?.toString() ?: ""
         }
         "ss" -> {
             f["method"] = p.id.substringBefore(":")
             f["password"] = p.id.substringAfter(":", "")
             f["finalmask"] = p.finalMaskJson
+            // 1.0.6 (PattNG P76): TCP user timeout.
+            f["tut"] = p.tcpUserTimeout.takeIf { it > 0 }?.toString() ?: ""
         }
         "socks", "http" -> {
             f["username"] = p.id.substringBefore(":")
             f["password"] = p.id.substringAfter(":", "")
+            // 1.0.6 (PattNG P76, fbc3b76a): finalMask + TCP timeout
+            // round-trip for SOCKS/HTTP.
+            f["finalmask"] = p.finalMaskJson
+            f["tut"] = p.tcpUserTimeout.takeIf { it > 0 }?.toString() ?: ""
         }
         "hysteria2" -> {
             f["password"] = p.id
@@ -191,12 +209,44 @@ private fun fieldsFromParsed(p: XrayConfig.Parsed, name: String): Map<String, St
             // 1.0.2: salamander obfs password — without it, editing
             // an imported obfs link would silently drop it on save.
             f["obfsPassword"] = p.obfsPassword
+            // 1.0.6 (PattNG P76): obfs type + gecko packet sizes.
+            f["obfs"] = p.hyObfs
+            f["minPacketSize"] = p.hyMinPacketSize
+            f["maxPacketSize"] = p.hyMaxPacketSize
             // 3.2.9: ECH + pinning ride on Hysteria2 too (PattNG).
             f["ech"] = p.echConfigList
             f["echOutbound"] = p.echOutbound
             f["vcn"] = p.verifyPeerCertByName
             f["pcs"] = p.pinnedCA256
             f["finalmask"] = p.finalMaskJson
+        }
+        "masque" -> {
+            // 1.0.6 (PattNG P76, MasqueFmt): the WARP private key
+            // is the link userinfo; the rest rides query params.
+            f["alpn"] = p.alpn.ifEmpty { "h3" }
+            f["host"] = p.host
+            f["path"] = p.path
+            f["headers"] = p.masqueHeaders
+            f["remoteDNS"] = p.masqueRemoteDns
+            f["localAddress"] = p.masqueLocalAddress
+            f["secretKey"] = p.id
+            f["publicKey"] = p.masqueWarpPublicKey
+            f["fp"] = p.fp
+            f["cs"] = p.cipherSuites
+            f["cp"] = p.curvePreferences
+            f["esr"] = if (p.enableSessionResumption) "1" else "0"
+            f["ech"] = p.echConfigList
+            f["echOutbound"] = p.echOutbound
+            f["vcn"] = p.verifyPeerCertByName
+            f["pcs"] = p.pinnedCA256
+            f["spx"] = p.spiderX
+            f["pqv"] = p.mldsa65Verify
+            f["finalmask"] = p.finalMaskJson
+            f["tut"] = p.tcpUserTimeout.takeIf { it > 0 }?.toString() ?: ""
+        }
+        "custom-outbound" -> {
+            // 1.0.6 (PattNG P76): the outbound JSON as-written.
+            f["outboundJson"] = p.customOutboundJson
         }
         "wg" -> {
             f["privateKey"] = p.id
@@ -230,9 +280,37 @@ private fun ManualConfigEditor(
     }
     var error by remember { mutableStateOf(false) }
     var saving by remember { mutableStateOf(false) }
+    val context = LocalContext.current
+    val scope = rememberCoroutineScope()
+    var fetchingPin by remember { mutableStateOf(false) }
 
     fun f(key: String): String = fields[key].orEmpty()
     fun setF(key: String, v: String) { fields[key] = v }
+
+    // 1.0.6 (PattNG P76): fetch the server's certificate pin with
+    // a TLS handshake and write it into the pin field (Hysteria2,
+    // and MASQUE — PattNG picks QUIC for both, Damavand's fetcher
+    // is TCP-only, same cert on usual single-cert setups).
+    fun fetchPin() {
+        if (fetchingPin) return
+        val host = f("addr").trim()
+        val port = f("port").toIntOrNull() ?: 443
+        // MASQUE has no sni field — its TLS SNI is the masque host.
+        val sni = f("sni").trim().ifEmpty { f("host").trim() }
+        fetchingPin = true
+        scope.launch {
+            val sha = withContext(Dispatchers.IO) {
+                CertPinFetcher.fetchSha256(host, port, sni.ifEmpty { null })
+            }
+            fetchingPin = false
+            if (sha != null) {
+                setF("pcs", sha)
+                AppNotificationManager.show(context.getString(R.string.manual_fetch_pin_ok))
+            } else {
+                AppNotificationManager.show(context.getString(R.string.manual_fetch_pin_fail))
+            }
+        }
+    }
 
     // 3.2.19: each section opens by itself when it already holds a
     // non-default value (an edit of a link that set one), and stays
@@ -244,13 +322,15 @@ private fun ManualConfigEditor(
                 f("sni").isNotBlank() || f("path").isNotBlank() || f("host").isNotBlank() ||
                 f("flow").isNotBlank() || f("encryption").isNotBlank() ||
                 (f("headerType").isNotBlank() && f("headerType") != "none") ||
-                f("kcpSeed").isNotBlank() || f("kcpMtu").isNotBlank() || f("kcpTti").isNotBlank()
+                f("kcpSeed").isNotBlank() || f("kcpMtu").isNotBlank() || f("kcpTti").isNotBlank() ||
+                f("tut").isNotBlank()
         )
     }
     var showSecurity by remember {
         mutableStateOf(
             f("fp").isNotBlank() || f("allowInsecure") == "1" || f("alpn").isNotBlank() ||
-                f("cs").isNotBlank() || f("pbk").isNotBlank() || f("sid").isNotBlank() ||
+                f("cs").isNotBlank() || f("cp").isNotBlank() || f("esr") == "1" ||
+                f("pbk").isNotBlank() || f("sid").isNotBlank() ||
                 f("spx").isNotBlank() || f("pqv").isNotBlank() || f("ech").isNotBlank() ||
                 f("echOutbound").isNotBlank() || f("vcn").isNotBlank() || f("pcs").isNotBlank()
         )
@@ -264,7 +344,8 @@ private fun ManualConfigEditor(
     var showAdvanced by remember {
         mutableStateOf(
             f("allowedIps").isNotBlank() || f("localAddress").isNotBlank() || f("mtu").isNotBlank() ||
-                f("preSharedKey").isNotBlank() || f("reserved").isNotBlank()
+                f("preSharedKey").isNotBlank() || f("reserved").isNotBlank() ||
+                f("secretKey").isNotBlank() || f("publicKey").isNotBlank()
         )
     }
     // 1.0.5 (PattNG finalMask): the finalMask section opens by
@@ -284,6 +365,9 @@ private fun ManualConfigEditor(
         onShowAdvanced = { showAdvanced = it },
         showFinalMask = showFinalMask,
         onShowFinalMask = { showFinalMask = it },
+        proto = proto,
+        onFetchPin = if (proto == "hysteria2" || proto == "masque") ::fetchPin else null,
+        fetchingPin = fetchingPin,
     )
 
     AlertDialog(
@@ -312,12 +396,15 @@ private fun ManualConfigEditor(
                     ) {
                         for (p in listOf(
                             "vless", "vmess", "trojan", "ss", "socks",
-                            "http", "hysteria2", "wg", "json"
+                            "http", "hysteria2", "wg", "masque",
+                            "custom-outbound", "json"
                         )) {
                             ManualChip(
                                 label = when (p) {
                                     "ss" -> "Shadowsocks"
                                     "wg" -> "WireGuard"
+                                    "masque" -> "MASQUE"
+                                    "custom-outbound" -> "Custom Outbound"
                                     "json" -> "JSON"
                                     else -> p.replaceFirstChar { it.uppercase() }
                                 },
@@ -347,6 +434,15 @@ private fun ManualConfigEditor(
                         color = LiteColors.textSecondary,
                         fontFamily = Vazirmatn
                     )
+                } else if (proto == "custom-outbound") {
+                    // 1.0.6 (PattNG P76): one outbound JSON object —
+                    // no address/port, those live inside the JSON.
+                    ManualField(
+                        labelRes = R.string.manual_name,
+                        value = f("name"),
+                        onValueChange = { setF("name", it) }
+                    )
+                    CustomOutboundEditor(ctx)
                 } else {
                     ManualField(
                         labelRes = R.string.manual_name,
@@ -374,6 +470,7 @@ private fun ManualConfigEditor(
                         "socks", "http" -> SocksHttpEditor(ctx)
                         "hysteria2" -> Hysteria2Editor(ctx)
                         "wg" -> WgEditor(ctx)
+                        "masque" -> MasqueEditor(ctx)
                     }
                 }
                 if (error) {
@@ -492,6 +589,10 @@ private fun buildManualLink(proto: String, f: Map<String, String>): String? {
                 *kcpParams.toTypedArray(),
                 "finalmask" to f["finalmask"].orEmpty(),
                 "encryption" to f["encryption"].orEmpty(),
+                // 1.0.6 (PattNG P76): cp/esr/tut.
+                "cp" to f["cp"].orEmpty(),
+                "esr" to if (f["esr"] == "1") "1" else "",
+                "tut" to f["tut"].orEmpty(),
             ) + frag
         }
         "vmess" -> {
@@ -524,6 +625,11 @@ private fun buildManualLink(proto: String, f: Map<String, String>): String? {
                 put("pcs", f["pcs"].orEmpty())
                 put("pqv", f["pqv"].orEmpty())
                 put("spx", f["spx"].orEmpty())
+                // 1.0.6 (PattNG P76, VmessFmt): cp/esr/tut ride the
+                // VMess JSON too.
+                put("cp", f["cp"].orEmpty())
+                if (f["esr"] == "1") put("esr", "1")
+                f["tut"].orEmpty().toIntOrNull()?.takeIf { it > 0 }?.let { put("tut", it) }
                 if (net == "kcp") {
                     put("seed", f["kcpSeed"].orEmpty())
                     put("kcpMtu", f["kcpMtu"].orEmpty())
@@ -558,6 +664,10 @@ private fun buildManualLink(proto: String, f: Map<String, String>): String? {
                 "pqv" to f["pqv"].orEmpty(),
                 // 1.0.5: finalMask.
                 "finalmask" to f["finalmask"].orEmpty(),
+                // 1.0.6 (PattNG P76): cp/esr/tut.
+                "cp" to f["cp"].orEmpty(),
+                "esr" to if (f["esr"] == "1") "1" else "",
+                "tut" to f["tut"].orEmpty(),
             ) + frag
         }
         "ss" -> {
@@ -572,6 +682,8 @@ private fun buildManualLink(proto: String, f: Map<String, String>): String? {
                 // 1.0.5: finalMask rides as a query param (the
                 // parser reads it; other clients ignore it).
                 "finalmask" to f["finalmask"].orEmpty(),
+                // 1.0.6 (PattNG P76): TCP user timeout.
+                "tut" to f["tut"].orEmpty(),
             ) + frag
         }
         "socks", "http" -> {
@@ -579,7 +691,13 @@ private fun buildManualLink(proto: String, f: Map<String, String>): String? {
             val pass = f["password"].orEmpty()
             if (addr.isEmpty() || port.isEmpty()) return null
             val auth = if (user.isEmpty()) "" else "${enc(user)}:${enc(pass)}@"
-            "$proto://$auth$addr:$port$frag"
+            // 1.0.6 (PattNG P76, fbc3b76a): finalMask + TCP timeout
+            // ride as query params (the parser reads them; other
+            // clients ignore them).
+            "$proto://$auth$addr:$port" + query(
+                "finalmask" to f["finalmask"].orEmpty(),
+                "tut" to f["tut"].orEmpty(),
+            ) + frag
         }
         "hysteria2" -> {
             val pass = f["password"].orEmpty().trim()
@@ -589,9 +707,18 @@ private fun buildManualLink(proto: String, f: Map<String, String>): String? {
                 "insecure" to f["insecure"].orEmpty(),
                 // 1.0.2 (PattNG Hysteria2Fmt): obfs=salamander is
                 // written only when an obfs password is set; query()
-                // drops the empty pairs either way.
-                "obfs" to if (f["obfsPassword"].orEmpty().isEmpty()) "" else "salamander",
+                // drops the empty pairs either way. 1.0.6 (P76):
+                // gecko when the type is gecko or the packet sizes
+                // are set (the outbound rule).
+                "obfs" to when {
+                    f["obfsPassword"].orEmpty().isEmpty() -> ""
+                    f["obfs"] == "gecko" || f["minPacketSize"].orEmpty().isNotBlank() ||
+                        f["maxPacketSize"].orEmpty().isNotBlank() -> "gecko"
+                    else -> "salamander"
+                },
                 "obfs-password" to f["obfsPassword"].orEmpty(),
+                "minPacketSize" to f["minPacketSize"].orEmpty(),
+                "maxPacketSize" to f["maxPacketSize"].orEmpty(),
                 // 3.2.9 (PattNG): ECH + pinning ride on Hysteria2 too.
                 "ech" to f["ech"].orEmpty(),
                 "echOutbound" to f["echOutbound"].orEmpty(),
@@ -613,6 +740,43 @@ private fun buildManualLink(proto: String, f: Map<String, String>): String? {
                 // 1.0.5: pre-shared key + reserved.
                 "presharedKey" to f["preSharedKey"].orEmpty(),
                 "reserved" to f["reserved"].orEmpty(),
+            ) + frag
+        }
+        "masque" -> {
+            // 1.0.6 (PattNG P76, MasqueFmt): the WARP private key
+            // is the userinfo; a profile without WARP keys has no
+            // userinfo at all. alpn is h3 unless h2 is chosen.
+            if (addr.isEmpty() || port.isEmpty()) return null
+            val secret = f["secretKey"].orEmpty().trim()
+            val userinfo = if (secret.isEmpty()) "" else "${enc(secret)}@"
+            "masque://$userinfo$addr:$port" + query(
+                "alpn" to f["alpn"].orEmpty().ifEmpty { "h3" },
+                "host" to f["host"].orEmpty(),
+                "path" to f["path"].orEmpty(),
+                "headers" to f["headers"].orEmpty(),
+                "publickey" to f["publicKey"].orEmpty(),
+                "address" to f["localAddress"].orEmpty(),
+                "dns" to f["remoteDNS"].orEmpty(),
+                "cp" to f["cp"].orEmpty(),
+                "esr" to if (f["esr"] == "1") "1" else "",
+                "tut" to f["tut"].orEmpty(),
+                "finalmask" to f["finalmask"].orEmpty(),
+            ) + frag
+        }
+        "custom-outbound" -> {
+            // 1.0.6 (PattNG P76, CustomOutboundFmt): one outbound
+            // JSON object, base64url — validated by JSON parse only,
+            // like PattNG (no required keys).
+            val json = f["outboundJson"].orEmpty().trim()
+            if (!json.startsWith("{")) return null
+            try {
+                JSONObject(json)
+            } catch (_: Exception) {
+                return null
+            }
+            "custom-outbound://" + Base64.encodeToString(
+                json.toByteArray(Charsets.UTF_8),
+                Base64.URL_SAFE or Base64.NO_WRAP
             ) + frag
         }
         "json" -> {
