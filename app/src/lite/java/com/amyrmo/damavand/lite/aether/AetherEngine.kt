@@ -349,12 +349,30 @@ object AetherEngine {
     private fun listenerIsOurs(session: Session): Boolean {
         session.listenerVerdict?.let { return it }
         val verdict = runCatching {
-            val proc = session.process ?: return@runCatching true
+            // No process yet — nothing of ours could be listening.
+            session.process ?: return@runCatching true
             val owner = listenerPid(session.port) ?: return@runCatching true
-            owner == proc.pid().toInt()
+            // The core is our direct child, so the listener's parent
+            // must be this app. (Process.pid() is unusable from Kotlin
+            // 2.0.20 — reproduced locally with the exact compiler,
+            // against android.jar 36 and plain JDK 21; javac resolves
+            // it fine. The ppid check is the workaround, and it is
+            // arguably stronger: it proves parentage, not just a number.)
+            parentPid(owner) == android.os.Process.myPid()
         }.getOrDefault(true)
         session.listenerVerdict = verdict
         return verdict
+    }
+
+    /** The parent pid of [pid], from /proc/[pid]/stat field 4; null when unreadable. */
+    private fun parentPid(pid: Int): Int? {
+        val stat = runCatching { java.io.File("/proc/$pid/stat").readText() }.getOrNull()
+            ?: return null
+        // Field 2 (comm) is parenthesised and may contain spaces —
+        // cut after its closing paren, then field 3 is state and
+        // field 4 is ppid.
+        val fields = stat.substringAfterLast(')').trim().split(' ')
+        return fields.getOrNull(1)?.toIntOrNull()
     }
 
     /** The pid listening on [port] (TCP/TCP6, LISTEN state), via /proc; null when none can be found. */
@@ -631,7 +649,7 @@ object AetherEngine {
                 // start's reapStale (bind-address match) is the
                 // rescue for the held port.
                 if (!process.waitFor(EXIT_WAIT_MS, TimeUnit.MILLISECONDS)) {
-                    AppLog.e(TAG, "AetherCore: core survived SIGKILL (pid ${process.pid()}); its port may stay held until the next start")
+                    AppLog.e(TAG, "AetherCore: core survived SIGKILL; its port may stay held until the next start")
                 }
             }
         } catch (_: Exception) {
