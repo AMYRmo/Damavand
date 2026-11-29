@@ -545,6 +545,34 @@ class LiteViewModel(app: Application) : AndroidViewModel(app) {
     // so the door timer (elapsedSeconds) can tick from broadcasts.
     private var sessionStartMs = 0L
 
+    /**
+     * 1.0.7 (U-7/U-8): when the SERVICE last reported itself stopped.
+     * disconnect() sets the UI state to DISCONNECTED optimistically
+     * (1.0.4, U-4), so that state says nothing about whether the
+     * tunnel is actually down — only the service's own stopped
+     * broadcast (stopTunnel ends with one) does. disconnectAndWait
+     * waits on this timestamp, not on the UI state.
+     */
+    private var lastServiceStoppedMs = 0L
+
+    /**
+     * Disconnects and waits until the service reports itself stopped
+     * (or [timeoutMs] passes). True when the service acked the stop;
+     * false on timeout — the caller still proceeds, since the service
+     * may already be dead, but the wait makes the common case (a
+     * slow Xray stop) land before the next step runs.
+     */
+    private suspend fun disconnectAndWait(timeoutMs: Long = 8_000L): Boolean {
+        val before = System.currentTimeMillis()
+        disconnect()
+        val deadline = before + timeoutMs
+        while (System.currentTimeMillis() < deadline) {
+            if (lastServiceStoppedMs >= before) return true
+            kotlinx.coroutines.delay(100)
+        }
+        return lastServiceStoppedMs >= before
+    }
+
     private val statusReceiver = object : BroadcastReceiver() {
         override fun onReceive(c: Context?, intent: Intent?) {
             if (intent?.action != LiteVpnService.ACTION_STATUS) return
@@ -585,7 +613,13 @@ class LiteViewModel(app: Application) : AndroidViewModel(app) {
                 val best = _bestSessionPing.value
                 if (best < 0 || ping < best) _bestSessionPing.value = ping
             } else if (state == ConnState.DISCONNECTED) {
+                // 1.0.7 (U-7/U-8): the service itself says it stopped.
+                lastServiceStoppedMs = System.currentTimeMillis()
                 _bestSessionPing.value = -1
+                // 1.0.7 (U-15): the chart is the CURRENT session's —
+                // without this, the old session's tail showed as the
+                // new session's history after a reconnect.
+                _chart.value = emptyList()
             }
             updateChartSampling()
         }
@@ -607,13 +641,23 @@ class LiteViewModel(app: Application) : AndroidViewModel(app) {
         viewModelScope.launch {
             runCatching { _selectedId.value = settings.selectedProfileIdNow() }
         }
-        runCatching { refreshProfiles() }
-        runCatching { refreshChains() }
-        runCatching { refreshSubscriptions() }
-        runCatching { refreshRouting() }
-        runCatching { refreshPerApp() }
-        runCatching { refreshUsage() }
-        runCatching { geo.refreshState() }
+        // 1.0.7 (D-1): keep the root-mode cache warm (see isRootModeNow).
+        viewModelScope.launch {
+            settings.rootMode.collect { rootModeCache = it }
+        }
+        // 1.0.7 (U-11): six disk reads ran on the main thread at
+        // launch (one JSON file each) — a launch freeze. Load them
+        // on IO instead; the StateFlow assignments are thread-safe,
+        // and the UI fills in as each list lands.
+        viewModelScope.launch(Dispatchers.IO) {
+            runCatching { refreshProfiles() }
+            runCatching { refreshChains() }
+            runCatching { refreshSubscriptions() }
+            runCatching { refreshRouting() }
+            runCatching { refreshPerApp() }
+            runCatching { refreshUsage() }
+            runCatching { geo.refreshState() }
+        }
         viewModelScope.launch {
             runCatching {
                 if (settings.subAutoUpdateNow()) scheduleSubRefresh()
@@ -656,6 +700,17 @@ class LiteViewModel(app: Application) : AndroidViewModel(app) {
     fun selectChain(id: String) {
         _selectedId.value = "chain:$id"
         viewModelScope.launch { settings.setSelectedProfileId("chain:$id") }
+    }
+
+    /**
+     * Report a connect refusal as an ERROR state (1.0.7, U-15): the
+     * old sites set ERROR directly, so the previous session's best
+     * ping leaked into the next session — the broadcast path resets
+     * it on DISCONNECTED, but these refusals never broadcast.
+     */
+    private fun setConnectionError(detail: String) {
+        _bestSessionPing.value = -1
+        _connection.update { it.copy(state = ConnState.ERROR, detail = detail) }
     }
 
     /** Start the service with one link, a chain, fastest candidates, or an Auto group. */
@@ -707,7 +762,11 @@ class LiteViewModel(app: Application) : AndroidViewModel(app) {
                 if (aether) putExtra(LiteVpnService.EXTRA_AETHER, true)
                 displayName?.let { putExtra(LiteVpnService.EXTRA_NAME, it) }
             }
-            context.startService(intent)
+            // 1.0.7 (A-15): startForegroundService, like the tile,
+            // boot and Tasker paths — the old startService could be
+            // refused from the background on Android 12+.
+            runCatching { context.startForegroundService(intent) }
+                .onFailure { runCatching { context.startService(intent) } }
         }
     }
 
@@ -735,9 +794,7 @@ class LiteViewModel(app: Application) : AndroidViewModel(app) {
             // not combined in 3.2.10: refuse with a plain message.
             if (profile.isAether) {
                 if (isRootModeNow()) {
-                    _connection.update {
-                        it.copy(state = ConnState.ERROR, detail = strings.getString(R.string.aether_root_unsupported))
-                    }
+                    setConnectionError(strings.getString(R.string.aether_root_unsupported))
                     return
                 }
                 startService(listOf(profile.link), aether = true)
@@ -784,9 +841,7 @@ class LiteViewModel(app: Application) : AndroidViewModel(app) {
         // they never join the sweep.
         val list = profilesForGroup(effectiveGroupKey()).filter { !it.isAether }
         if (list.isEmpty()) {
-            _connection.update {
-                it.copy(state = ConnState.ERROR, detail = strings.getString(R.string.fastest_none))
-            }
+            setConnectionError(strings.getString(R.string.fastest_none))
             return
         }
         _isTesting.value = true
@@ -850,9 +905,7 @@ class LiteViewModel(app: Application) : AndroidViewModel(app) {
                     .filter { it.id in sweptIds && it.lastPingMs > 0 }
                     .sortedBy { it.lastPingMs }
                 if (ranked.isEmpty()) {
-                    _connection.update {
-                        it.copy(state = ConnState.ERROR, detail = strings.getString(R.string.fastest_none))
-                    }
+                    setConnectionError(strings.getString(R.string.fastest_none))
                     return@withContext
                 }
                 startService(emptyList(), ranked.take(5).map { it.link })
@@ -901,9 +954,7 @@ class LiteViewModel(app: Application) : AndroidViewModel(app) {
         // in "All" (or a sub) made every Auto connect fail.
         val members = profilesForGroup(groupKey).filter { !it.isAether && it.proto != "custom" }
         if (members.isEmpty()) {
-            _connection.update {
-                it.copy(state = ConnState.ERROR, detail = strings.getString(R.string.fastest_none))
-            }
+            setConnectionError(strings.getString(R.string.fastest_none))
             return
         }
         selectAuto(autoId)
@@ -1205,10 +1256,16 @@ class LiteViewModel(app: Application) : AndroidViewModel(app) {
             connect()
             return
         }
-        disconnect()
         viewModelScope.launch {
-            kotlinx.coroutines.delay(1500)
-            if (_connection.value.state == ConnState.DISCONNECTED) connect()
+            // 1.0.7 (U-7): the old code waited a fixed 1.5 s and only
+            // reconnected when the state was exactly DISCONNECTED —
+            // a slow Xray stop (or an ERROR state) meant the restart
+            // silently never happened. Wait for the service's own
+            // stopped broadcast, then reconnect unconditionally: a
+            // failed reconnect reports itself through the connection
+            // state, so there is always feedback now.
+            disconnectAndWait()
+            connect()
         }
     }
 
@@ -1218,15 +1275,20 @@ class LiteViewModel(app: Application) : AndroidViewModel(app) {
         if (ids.isEmpty()) return
         val isActive = _connection.value.state == ConnState.CONNECTED ||
             _connection.value.state == ConnState.CONNECTING
-        if (isActive) disconnect()
-        viewModelScope.launch(Dispatchers.IO) {
-            ids.forEach { repo.deleteProfile(it) }
-            repo.loadChains().forEach { repo.deleteChain(it.id) }
-            withContext(Dispatchers.Main) {
-                _selectedId.value = null
-                viewModelScope.launch { settings.setSelectedProfileId(null) }
-                refreshProfiles()
-                refreshChains()
+        viewModelScope.launch {
+            // 1.0.7 (U-8): the tunnel must be down BEFORE the delete —
+            // disconnect() is async, and deleting first left the live
+            // selection deleted while the tunnel still ran on it.
+            if (isActive) disconnectAndWait()
+            withContext(Dispatchers.IO) {
+                ids.forEach { repo.deleteProfile(it) }
+                repo.loadChains().forEach { repo.deleteChain(it.id) }
+                withContext(Dispatchers.Main) {
+                    _selectedId.value = null
+                    viewModelScope.launch { settings.setSelectedProfileId(null) }
+                    refreshProfiles()
+                    refreshChains()
+                }
             }
         }
     }
@@ -1764,16 +1826,20 @@ class LiteViewModel(app: Application) : AndroidViewModel(app) {
         val selected = _selectedId.value
         val selectedIsGone = selected != null &&
             _profiles.value.firstOrNull { it.id == selected }?.subscriptionUrl == url
-        if (isActive && selectedIsGone) disconnect()
-        viewModelScope.launch(Dispatchers.IO) {
-            repo.deleteSubscription(url)
-            withContext(Dispatchers.Main) {
-                refreshProfiles()
-                refreshChains()
-                refreshSubscriptions()
-                if (selectedIsGone) {
-                    _selectedId.value = _profiles.value.firstOrNull()?.id
-                    viewModelScope.launch { settings.setSelectedProfileId(_selectedId.value) }
+        viewModelScope.launch {
+            // 1.0.7 (U-8): same wait as the profile deletes — the
+            // tunnel must be down before its subscription goes.
+            if (isActive && selectedIsGone) disconnectAndWait()
+            withContext(Dispatchers.IO) {
+                repo.deleteSubscription(url)
+                withContext(Dispatchers.Main) {
+                    refreshProfiles()
+                    refreshChains()
+                    refreshSubscriptions()
+                    if (selectedIsGone) {
+                        _selectedId.value = _profiles.value.firstOrNull()?.id
+                        viewModelScope.launch { settings.setSelectedProfileId(_selectedId.value) }
+                    }
                 }
             }
         }
@@ -1818,16 +1884,23 @@ class LiteViewModel(app: Application) : AndroidViewModel(app) {
         if (ids.isEmpty()) return
         val isActive = _connection.value.state == ConnState.CONNECTED ||
             _connection.value.state == ConnState.CONNECTING
-        if (isActive && _selectedId.value in ids) disconnect()
-        viewModelScope.launch(Dispatchers.IO) {
-            ids.forEach { repo.deleteProfile(it) }
-            withContext(Dispatchers.Main) {
-                if (_selectedId.value in ids) {
-                    _selectedId.value = _profiles.value.firstOrNull()?.id
-                    viewModelScope.launch { settings.setSelectedProfileId(_selectedId.value) }
+        viewModelScope.launch {
+            // 1.0.7 (U-8): wait for the tunnel to actually stop before
+            // deleting the profile it runs on.
+            if (isActive && _selectedId.value in ids) disconnectAndWait()
+            withContext(Dispatchers.IO) {
+                ids.forEach { repo.deleteProfile(it) }
+                withContext(Dispatchers.Main) {
+                    if (_selectedId.value in ids) {
+                        // 1.0.7 (U-8): the old pick read the STALE list
+                        // (refresh runs after), so the "first" profile
+                        // could be one just deleted. Exclude them.
+                        _selectedId.value = _profiles.value.firstOrNull { it.id !in ids }?.id
+                        viewModelScope.launch { settings.setSelectedProfileId(_selectedId.value) }
+                    }
+                    refreshProfiles()
+                    refreshChains()
                 }
-                refreshProfiles()
-                refreshChains()
             }
         }
     }
@@ -2197,12 +2270,39 @@ class LiteViewModel(app: Application) : AndroidViewModel(app) {
     fun setPreferIpv6(v: Boolean) = viewModelScope.launch { settings.setPreferIpv6(v) }
     fun setAetherListenPort(v: String) = viewModelScope.launch { settings.setAetherListenPort(v) }
     /** Synchronous read for MainActivity's connect gate (DataStore is cached). */
-    fun isRootModeNow(): Boolean = kotlinx.coroutines.runBlocking { settings.rootModeNow() }
+    /**
+     * 1.0.7 (D-1): the root-mode flag, cached from the settings
+     * flow — isRootModeNow() used to runBlocking-read the DataStore
+     * on the main thread on EVERY connect tap. The flow emits within
+     * milliseconds of launch; a tap before the first emission reads
+     * the default (off), which only risks a spurious VPN-permission
+     * dialog — connect() re-checks the same flag.
+     */
+    @Volatile
+    private var rootModeCache: Boolean = false
+
+    fun isRootModeNow(): Boolean = rootModeCache
     fun setShowSpeedNotif(v: Boolean) = viewModelScope.launch { settings.setShowSpeedNotif(v) }
     fun setConfirmDelete(v: Boolean) = viewModelScope.launch { settings.setConfirmDelete(v) }
     fun setShowAllGroups(v: Boolean) = viewModelScope.launch { settings.setShowAllGroups(v) }
     fun setDoubleColumn(v: Boolean) = viewModelScope.launch { settings.setDoubleColumn(v) }
     fun setLanguage(v: String) = viewModelScope.launch { settings.setLanguage(v) }
+
+    /**
+     * Change the language and restart the activity once the DataStore
+     * write has actually landed (1.0.7, U-10): the old code waited a
+     * fixed 400 ms and recreated — a slow write meant the activity
+     * restarted in the OLD language and the change was lost, and
+     * leaving Settings within 400 ms cancelled the recreate
+     * altogether. This runs in the ViewModel scope, so it survives
+     * leaving the screen.
+     */
+    fun applyLanguage(language: String, activity: android.app.Activity) {
+        viewModelScope.launch {
+            settings.setLanguage(language)
+            activity.recreate()
+        }
+    }
     fun setThemeMode(v: String) = viewModelScope.launch { settings.setThemeMode(v) }
     fun setAutoStartBoot(v: Boolean) = viewModelScope.launch { settings.setAutoStartBoot(v) }
     fun setSubAutoTest(v: Boolean) = viewModelScope.launch { settings.setSubAutoTest(v) }
