@@ -231,12 +231,46 @@ object AetherEngine {
      * Stops the session core and whatever it started. The work runs on the core's executor, so a
      * start that follows queues behind it and comes up only once the old core and its helpers are
      * gone, with their listeners and Psiphon's datastore lock.
+     *
+     * 1.0.7 (A-5): stop() used to only QUEUE the end and return — the
+     * service then closed the tunnel and started the next session
+     * while the old core was still dying. It now waits (bounded) for
+     * the end to finish. Safe: no caller runs on the lifecycle
+     * executor itself (service main/worker threads + the tester).
      */
     @Synchronized
     fun stop() {
         val current = session ?: return
         session = null
-        lifecycle.execute { current.process?.let { end(it, current.context) } }
+        val done = lifecycle.submit { current.process?.let { end(it, current.context) } }
+        try {
+            done.get(15, TimeUnit.SECONDS)
+        } catch (_: InterruptedException) {
+            Thread.currentThread().interrupt()
+        } catch (_: Exception) {
+        }
+    }
+
+    /** The opaque identity of the current session, for [stopToken]; null when there is none. */
+    internal fun currentSessionToken(): Any? = session
+
+    /**
+     * Stops the session only when it is still [token] (1.0.7, A-16):
+     * a ping test that ends after a real connect replaced its session
+     * must not kill the new core. No-op when the session moved on.
+     */
+    @Synchronized
+    fun stopToken(token: Any?) {
+        val current = session ?: return
+        if (token == null || current !== token) return
+        session = null
+        val done = lifecycle.submit { current.process?.let { end(it, current.context) } }
+        try {
+            done.get(15, TimeUnit.SECONDS)
+        } catch (_: InterruptedException) {
+            Thread.currentThread().interrupt()
+        } catch (_: Exception) {
+        }
     }
 
     /**
@@ -252,7 +286,7 @@ object AetherEngine {
                 AppLog.i(TAG, "AetherCore: the session ended while waiting for the listener")
                 return false
             }
-            if (current.wordSeen && answersSocks(current.port)) return true
+            if (current.wordSeen && answersSocks(current.port) && listenerIsOurs(current)) return true
             // 3.2.24: the process is assigned by open() on the
             // lifecycle executor, which runs AFTER start() returns —
             // a null process here means "not started yet", not "dead".
@@ -300,6 +334,58 @@ object AetherEngine {
         } catch (_: Exception) {
             false
         }
+    }
+
+    /**
+     * 1.0.7 (A-2): a bare SOCKS greeting proves nothing — ANY SOCKS
+     * on this port answers it (a stale core, another app's SOCKS).
+     * True when the process listening on the session's port is our
+     * session's core, or when the owner cannot be determined at all
+     * (fail-open: the greeting still counts, as before). False only
+     * when the listener is positively a DIFFERENT process. The
+     * verdict is cached per session: a foreign listener stays
+     * foreign, and our core stays ours.
+     */
+    private fun listenerIsOurs(session: Session): Boolean {
+        session.listenerVerdict?.let { return it }
+        val verdict = runCatching {
+            val proc = session.process ?: return@runCatching true
+            val owner = listenerPid(session.port) ?: return@runCatching true
+            owner == proc.pid().toInt()
+        }.getOrDefault(true)
+        session.listenerVerdict = verdict
+        return verdict
+    }
+
+    /** The pid listening on [port] (TCP/TCP6, LISTEN state), via /proc; null when none can be found. */
+    private fun listenerPid(port: Int): Int? {
+        val inodes = HashSet<Long>()
+        for (file in listOf(File("/proc/net/tcp"), File("/proc/net/tcp6"))) {
+            val lines = runCatching { file.readLines() }.getOrNull() ?: continue
+            for (line in lines.drop(1)) {
+                val fields = line.trim().split(Regex("\\s+"))
+                if (fields.size < 10) continue
+                if (fields[3] != "0A") continue
+                val portHex = fields[1].substringAfter(':', "")
+                if (portHex.toIntOrNull(16) != port) continue
+                fields[9].toLongOrNull()?.let { inodes += it }
+            }
+        }
+        if (inodes.isEmpty()) return null
+        val entries = File("/proc").listFiles() ?: return null
+        for (entry in entries) {
+            val pid = entry.name.toIntOrNull() ?: continue
+            if (pid == android.os.Process.myPid()) continue
+            val fds = runCatching { File(entry, "fd").listFiles() }.getOrNull() ?: continue
+            for (fd in fds) {
+                val target = runCatching { java.nio.file.Files.readSymbolicLink(fd.toPath()).toString() }.getOrNull() ?: continue
+                if (target.startsWith("socket:[")) {
+                    val inode = target.removePrefix("socket:[").removeSuffix("]").toLongOrNull()
+                    if (inode != null && inode in inodes) return pid
+                }
+            }
+        }
+        return null
     }
 
     private fun open(target: Session, context: Context, arguments: List<String>, exitKey: String) {
@@ -528,8 +614,8 @@ object AetherEngine {
         return true
     }
 
-    /** Ends [process] and whatever it started: SIGTERM, then force after [EXIT_WAIT_MS]. */
-    private fun end(process: Process, context: Context) {
+    /** Ends [process] and whatever it started: SIGTERM, then force after [EXIT_WAIT_MS]. Returns whether it actually died. */
+    private fun end(process: Process, context: Context): Boolean {
         // 3.2.22: say when the app itself ends a core that is still
         // alive, so the log tells an app stop from a death on its own.
         if (process.isAlive) AppLog.i(TAG, "AetherCore: stopping the live session core")
@@ -537,12 +623,22 @@ object AetherEngine {
             process.destroy()
             if (!process.waitFor(EXIT_WAIT_MS, TimeUnit.MILLISECONDS)) {
                 process.destroyForcibly()
-                process.waitFor(EXIT_WAIT_MS, TimeUnit.MILLISECONDS)
+                // 1.0.7 (A-4): the old code ignored this waitFor's
+                // result and returned as if the core were dead — a
+                // stubborn core kept its port forever (reapOrphans
+                // only kills when the owner is dead, and the owner
+                // is this app, alive). Say so loudly; the next
+                // start's reapStale (bind-address match) is the
+                // rescue for the held port.
+                if (!process.waitFor(EXIT_WAIT_MS, TimeUnit.MILLISECONDS)) {
+                    AppLog.e(TAG, "AetherCore: core survived SIGKILL (pid ${process.pid()}); its port may stay held until the next start")
+                }
             }
         } catch (_: Exception) {
         }
         reapOrphans(context)
         reapChildren(context)
+        return !process.isAlive
     }
 
     /**
@@ -649,5 +745,9 @@ object AetherEngine {
         /** The core's words that Tor or Psiphon inside the tunnel had ended, for which the app ended it. */
         @Volatile
         var chainEnd: String? = null
+
+        /** 1.0.7 (A-2): cached listener-identity verdict — true when the listener is our core (or unknowable), false when positively foreign. */
+        @Volatile
+        var listenerVerdict: Boolean? = null
     }
 }
