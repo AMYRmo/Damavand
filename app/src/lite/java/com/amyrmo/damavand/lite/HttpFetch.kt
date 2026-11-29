@@ -37,6 +37,31 @@ object HttpFetch {
         data object Failed : Outcome
     }
 
+    /**
+     * Bounded reads (1.0.7, C-20): never load an unbounded body into
+     * memory — a hostile panel / file could OOM the app. Returns null
+     * when the stream exceeds [maxBytes] (the caller treats it as a
+     * failed fetch/import, exactly like a transport failure).
+     */
+    fun readTextCapped(stream: java.io.InputStream, maxBytes: Int): String? {
+        val bytes = readBytesCapped(stream, maxBytes) ?: return null
+        return String(bytes, Charsets.UTF_8)
+    }
+
+    fun readBytesCapped(stream: java.io.InputStream, maxBytes: Int): ByteArray? {
+        val out = java.io.ByteArrayOutputStream()
+        val buf = ByteArray(32 * 1024)
+        var total = 0
+        while (true) {
+            val read = stream.read(buf)
+            if (read == -1) break
+            total += read
+            if (total > maxBytes) return null
+            out.write(buf, 0, read)
+        }
+        return out.toByteArray()
+    }
+
     fun openConnection(
         context: Context,
         url: String,
