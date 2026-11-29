@@ -67,6 +67,15 @@ class LiteVpnService : VpnService() {
         const val ACTION_STATUS = "com.amyrmo.damavand.lite.STATUS"
         const val ACTION_LOG = "com.amyrmo.damavand.lite.LOG"
 
+        /**
+         * Whether the tunnel is up, as the service last broadcast it
+         * (1.0.7, U-18): the in-process truth for readers that cannot
+         * wait for a broadcast (Tasker, the tile). Synced in
+         * [LiteVpnService.broadcastStatus] on every state change.
+         */
+        @Volatile
+        var tunnelRunning = false
+
         // 3.2.26 (Oblivion GeoService._providers/_ispProviders): the
         // location chain — Cloudflare trace first, then ipwho.is,
         // ipinfo.io, ipapi.co, ip-api.com. One endpoint is not
@@ -153,9 +162,21 @@ class LiteVpnService : VpnService() {
 
     private fun sessionLive(gen: Int): Boolean =
         running && !intentionalStop && gen == sessionGen.get()
-    private var currentLinks: List<String> = emptyList()
-    private var currentCandidates: List<String> = emptyList()
-    private var currentTestUrl: String = "https://www.google.com/generate_204"
+    // 1.0.7 (B-11): these are written on the main thread and read on
+    // the reconnect/poller threads — @Volatile like the rest.
+    @Volatile private var currentLinks: List<String> = emptyList()
+    @Volatile private var currentCandidates: List<String> = emptyList()
+    @Volatile private var currentTestUrl: String = "https://www.google.com/generate_204"
+
+    // 1.0.7 (B-6): at most one onTunnelDropped runs at a time — the
+    // poller and the core-shutdown callback could fire together and
+    // spawn two reconnect threads + a double native stop.
+    private val dropHandling = java.util.concurrent.atomic.AtomicBoolean(false)
+
+    // 1.0.7 (B-9): the in-flight location thread, so a refresh can
+    // interrupt it instead of letting it run ~30 s and race the new
+    // session's fields.
+    @Volatile private var locThread: Thread? = null
 
     @Volatile private var location = ""
     @Volatile private var countryCode = ""
@@ -172,10 +193,23 @@ class LiteVpnService : VpnService() {
     // startTunnel (same rule as the poller cadence) — while it is on,
     // the notification shows only "Connected", never frozen zeros.
     @Volatile private var batterySaverOn: Boolean = false
+
+    /**
+     * 1.0.7 (D-1): the notification theme values, cached — notifColor
+     * used to runBlocking-read them from the DataStore on EVERY
+     * poller tick (and on the main thread, from startTunnel). They
+     * are loaded once on a background thread in onCreate and
+     * refreshed by the poller (see updateNotification); a theme
+     * change applies within one tick, like before, but no tick ever
+     * blocks on the DataStore.
+     */
+    @Volatile private var cachedNotifDynamic: Boolean = false
+    @Volatile private var cachedNotifThemeMode: String = "system"
+    @Volatile private var notifThemeLoaded: Boolean = false
     @Volatile private var lastDetail = ""
     @Volatile private var lastError: String? = null
     @Volatile private var connectedAt: Long = 0
-    private var currentProfileName: String = ""
+    @Volatile private var currentProfileName: String = ""
     // Displayed ping (3.2.0): the connected profile's tested ping, NOT the
     // live probe — the probe is a full HTTPS fetch through the tunnel
     // (page-load latency, ~10x the server ping) and is health-check only.
@@ -227,9 +261,45 @@ class LiteVpnService : VpnService() {
         stopTunnel()
     }
 
+    /**
+     * Reloads the cached settings on a background thread (1.0.7,
+     * D-1): the notification theme + battery saver used to be
+     * runBlocking-read from the DataStore on the main thread (in
+     * startTunnel, right before startForeground) and on every
+     * poller tick. The cache is the only thing those paths read
+     * now; this refresh runs at service start, at each session
+     * start, and every 30 poller ticks, so a toggle applies within
+     * a session or two — never by blocking the main thread.
+     */
+    private val settingsLoadRunning = java.util.concurrent.atomic.AtomicBoolean(false)
+
+    private fun refreshSettingsCache() {
+        if (!settingsLoadRunning.compareAndSet(false, true)) return
+        Thread({
+            try {
+                val store = SettingsStore(applicationContext)
+                kotlinx.coroutines.runBlocking {
+                    cachedNotifDynamic = store.dynamicColorNow()
+                    cachedNotifThemeMode = store.themeModeNow()
+                    batterySaverOn = store.batterySaverNow()
+                }
+                notifThemeLoaded = true
+            } catch (_: Exception) {
+            } finally {
+                settingsLoadRunning.set(false)
+            }
+        }, "lite-settings-load").apply { isDaemon = true }.start()
+    }
+
     override fun onCreate() {
         super.onCreate()
         createChannel()
+        // 1.0.7 (D-1): load the notification theme + battery saver
+        // once, off the main thread — onCreate runs on main, and
+        // startTunnel used to runBlocking-read these on main too.
+        // Defaults (Damavand Red, saver off) apply until the read
+        // lands; the poller refreshes the theme values periodically.
+        refreshSettingsCache()
         // 3.2.16 (#51): the ViewModel asks for the current state with
         // an ACTION_QUERY broadcast — but the service only handled it
         // in onStartCommand, so the query went nowhere and the app
@@ -327,11 +397,21 @@ class LiteVpnService : VpnService() {
         else "%.1f Mbps".format(mbps)
     }
 
-    private fun openAppIntent(): PendingIntent =
-        PendingIntent.getActivity(
-            this, 0, packageManager.getLaunchIntentForPackage(packageName),
+    private fun openAppIntent(): PendingIntent {
+        // 1.0.7 (D-2): getLaunchIntentForPackage can return null — a
+        // null intent NPEs inside PendingIntent.getActivity and every
+        // notification build (each poller tick) would crash.
+        val launch = packageManager.getLaunchIntentForPackage(packageName)
+            ?: Intent(this, MainActivity::class.java).apply {
+                action = Intent.ACTION_MAIN
+                addCategory(Intent.CATEGORY_LAUNCHER)
+                flags = Intent.FLAG_ACTIVITY_NEW_TASK or Intent.FLAG_ACTIVITY_CLEAR_TOP
+            }
+        return PendingIntent.getActivity(
+            this, 0, launch,
             PendingIntent.FLAG_IMMUTABLE or PendingIntent.FLAG_UPDATE_CURRENT
         )
+    }
 
     /** The connected profile's tested ping (the exit hop for a chain). */
     private fun resolveProfilePing(links: List<String>): Long {
@@ -378,20 +458,14 @@ class LiteVpnService : VpnService() {
     // live notification takes the dynamic primary — dark system_accent1_200,
     // light system_accent1_600, the same primary LiteTheme's dynamic scheme
     // uses — so the notification and the app are one colour; otherwise
-    // Damavand Red. notification() is rebuilt on every poller tick, so
-    // the colour follows a theme change live.
+    // Damavand Red.
+    // 1.0.7 (D-1): reads the cached theme values (loaded in onCreate,
+    // refreshed by the poller) — no DataStore read, no block, on any
+    // thread. Until the cache loads, Damavand Red applies.
     private fun notifColor(): Int {
-        val dynamic = try {
-            kotlinx.coroutines.runBlocking { SettingsStore(applicationContext).dynamicColorNow() }
-        } catch (_: Exception) {
-            false
-        }
+        val dynamic = cachedNotifDynamic
         if (!dynamic || Build.VERSION.SDK_INT < Build.VERSION_CODES.S) return 0xFFE5322D.toInt()
-        val themeMode = try {
-            kotlinx.coroutines.runBlocking { SettingsStore(applicationContext).themeModeNow() }
-        } catch (_: Exception) {
-            "system"
-        }
+        val themeMode = cachedNotifThemeMode
         val dark = when (themeMode) {
             "dark" -> true
             "light" -> false
@@ -477,6 +551,9 @@ class LiteVpnService : VpnService() {
     // ---- broadcasts ----
 
     private fun broadcastStatus() {
+        // 1.0.7 (U-18): keep the static tunnel flag in step — it is
+        // the in-process truth for Tasker/the tile.
+        tunnelRunning = running
         val state = when {
             !running -> STATE_DISCONNECTED
             connected -> STATE_CONNECTED
@@ -600,15 +677,27 @@ class LiteVpnService : VpnService() {
         currentTestUrl = testUrl
         recordedUsage = 0
         usageProfileId = null
-        // 1.0.1.4: read once per session, BEFORE the first
-        // notification is built below — a mid-session toggle applies
-        // on the next connect.
-        batterySaverOn = try {
-            kotlinx.coroutines.runBlocking { SettingsStore(applicationContext).batterySaverNow() }
-        } catch (_: Exception) {
-            false
+        // 1.0.1.4: the battery saver is read once per session — from
+        // the cache (1.0.7, D-1: no runBlocking on the main thread
+        // right before startForeground). Refresh it in the
+        // background for the next session; this session uses the
+        // cached value. A toggle applies on the next connect.
+        refreshSettingsCache()
+        try {
+            startForeground(NOTIF_ID, notification())
+        } catch (e: Exception) {
+            // 1.0.7 (A-15): on Android 12+ the service may not start
+            // in the foreground from the background — fail the
+            // connect cleanly with a message instead of crashing the
+            // process (the old code had no catch at all here).
+            connectInFlight.set(false)
+            running = false
+            lastDetail = getString(R.string.conn_error_generic, e.message ?: "")
+            lastError = e.message
+            broadcastStatus()
+            stopSelf()
+            return
         }
-        startForeground(NOTIF_ID, notification())
         broadcastStatus()
 
         val gen = sessionGen.incrementAndGet()
@@ -1335,7 +1424,12 @@ class LiteVpnService : VpnService() {
      * always runs even when a location is already known.
      */
     private fun fetchLocation() {
-        Thread({
+        // 1.0.7 (B-9): interrupt the previous location thread — a
+        // refresh used to spawn a new one every time and let the old
+        // ones run ~30 s, racing the shared geo fields.
+        locThread?.interrupt()
+        val gen = sessionGen.get()
+        val thread = Thread({
             val delays = listOf(0L, 5_000L, 15_000L, 30_000L)
             for ((index, delay) in delays.withIndex()) {
                 if (index > 0) {
@@ -1346,15 +1440,16 @@ class LiteVpnService : VpnService() {
                         return@Thread
                     }
                 }
-                if (!running || !connected) return@Thread
-                if (tryFetchLocation()) return@Thread
+                if (!running || !connected || gen != sessionGen.get()) return@Thread
+                if (tryFetchLocation(gen)) return@Thread
             }
             AppLog.w("LiteVpnService", "location: still unknown after ${delays.size} attempts")
         }, "lite-loc").also { it.start() }
+        locThread = thread
     }
 
     /** One location attempt through the tunnel's SOCKS proxy; true when a provider answered with an exit IP and a country code. */
-    private fun tryFetchLocation(): Boolean {
+    private fun tryFetchLocation(gen: Int): Boolean {
         val configured = try {
             kotlinx.coroutines.runBlocking {
                 SettingsStore(applicationContext).ipApiUrlNow()
@@ -1369,6 +1464,11 @@ class LiteVpnService : VpnService() {
             } catch (_: Exception) {
                 null
             } ?: continue
+            // 1.0.7 (B-9): a stale location thread (interrupted
+            // mid-fetch, or overtaken by a new session) must not
+            // write another session's fields — check the generation
+            // at write time, not just at loop time.
+            if (gen != sessionGen.get() || !running || !connected) return false
             ip = geo.ip
             isp = geo.isp
             countryCode = geo.countryCode
@@ -1395,9 +1495,16 @@ class LiteVpnService : VpnService() {
         conn.setRequestProperty("User-Agent", "Damavand")
         conn.connectTimeout = 8000
         conn.readTimeout = 8000
-        val body = conn.inputStream.bufferedReader().readText()
-        conn.disconnect()
-        return if (url == TRACE_URL) parseTraceGeo(body)?.let { mergeIsp(it) } else parseJsonGeo(url, body)
+        try {
+            // 1.0.7 (C-20/B-9): the geo answer is a few KB — cap the
+            // read at 1 MB, and always disconnect, even when the read
+            // throws (the old code leaked the connection then).
+            val body = conn.inputStream.use { HttpFetch.readTextCapped(it, 1024 * 1024) }
+                ?: return null
+            return if (url == TRACE_URL) parseTraceGeo(body)?.let { mergeIsp(it) } else parseJsonGeo(url, body)
+        } finally {
+            conn.disconnect()
+        }
     }
 
     /** Cloudflare's trace format (Oblivion GeoService.parseTrace): ip=, loc= (country code), colo=. */
@@ -1541,6 +1648,11 @@ class LiteVpnService : VpnService() {
                     totalUp += max(0, up - lastUp)
                     lastDown = down; lastUp = up; lastTime = now
                     tick++
+                    // 1.0.7 (D-1): refresh the cached notification
+                    // theme + battery saver every 30 ticks, so a
+                    // theme toggle still follows live (within ~30 s)
+                    // without any tick blocking on the DataStore.
+                    if (tick % 30 == 0) refreshSettingsCache()
                     // 3.2.8 (Auto): poll the group's live status — the
                     // notification follows the live exit member.
                     // Skipped under Battery Saver (issue #93).
@@ -1704,7 +1816,14 @@ class LiteVpnService : VpnService() {
     // ---- tunnel drop / kill switch ----
 
     private fun onTunnelDropped() {
-        if (!running || intentionalStop) return
+        // 1.0.7 (B-6): at most one drop handler runs at a time — the
+        // poller and the core-shutdown callback could fire together
+        // and spawn two reconnect threads + a double native stop.
+        if (!dropHandling.compareAndSet(false, true)) return
+        if (!running || intentionalStop) {
+            dropHandling.set(false)
+            return
+        }
         // 1.0.1.18 (#106): flush the unrecorded usage remainder
         // BEFORE clearing connected — recordUsageRemainder() is gated
         // on it, so the 1.0.1.2 flush in startTunnel could never run
@@ -1734,13 +1853,24 @@ class LiteVpnService : VpnService() {
                     // meanwhile refuses the claim outright.
                     handoverGate.runClaimed(
                         { sessionLive(gen) && currentLinks.isNotEmpty() },
-                        { startTunnel(currentLinks, currentCandidates, currentTestUrl, autoMode, autoId, aetherMode) },
+                        {
+                            // 1.0.7 (B-10): re-check the gate inside
+                            // the work — a stop that closed it after
+                            // the claim must not revive the service.
+                            if (handoverGate.isOpen) startTunnel(currentLinks, currentCandidates, currentTestUrl, autoMode, autoId, aetherMode)
+                        },
                     )
                 } catch (_: Exception) {
+                } finally {
+                    dropHandling.set(false)
                 }
             }, "lite-reconnect").also { it.start() }
         } else {
-            stopTunnel()
+            try {
+                stopTunnel()
+            } finally {
+                dropHandling.set(false)
+            }
         }
     }
 
@@ -1791,13 +1921,36 @@ class LiteVpnService : VpnService() {
         if (rootMode) {
             try { RootProxyManager.stop(this) } catch (_: Exception) {}
         }
-        try { HevTunCore.stop() } catch (_: Exception) {}
+        // 1.0.7 (B-4): only close the tun once hev has really
+        // stopped — otherwise the close waits on a background thread.
+        val hevStopped = try { HevTunCore.stop() } catch (_: Exception) { false }
         try { XrayController.stop() } catch (_: Exception) {}
-        try { tun?.close() } catch (_: Exception) {}
+        val descriptor = tun
         tun = null
+        closeTunAfterHev(descriptor, hevStopped)
         stopForeground(STOP_FOREGROUND_REMOVE)
         broadcastStatus()
         if (stopService) stopSelf()
+    }
+
+    /**
+     * Closes a tun fd only once hev has really stopped (1.0.7, B-4):
+     * when the native stop is still running, the close waits on a
+     * background thread instead of racing the native reader
+     * (use-after-close). A fd that never gets its close (hev hung
+     * forever) stays open until the process dies — still safer than
+     * closing it under a live reader.
+     */
+    private fun closeTunAfterHev(descriptor: ParcelFileDescriptor?, hevStopped: Boolean) {
+        if (descriptor == null) return
+        if (hevStopped) {
+            try { descriptor.close() } catch (_: Exception) {}
+            return
+        }
+        Thread({
+            HevTunCore.awaitStopped(30_000)
+            try { descriptor.close() } catch (_: Exception) {}
+        }, "hev-tun-close").start()
     }
 
     /**
@@ -1812,8 +1965,15 @@ class LiteVpnService : VpnService() {
                 try { RootProxyManager.stop(this) } catch (_: Exception) {}
             }
             try { AetherEngine.stop() } catch (_: Exception) {}
-            try { HevTunCore.stop() } catch (_: Exception) {}
+            // 1.0.7 (B-4): same rule as stopTunnel — the descriptor
+            // must not be closed under a still-stopping hev.
+            val hevStopped = try { HevTunCore.stop() } catch (_: Exception) { false }
             try { XrayController.stop() } catch (_: Exception) {}
+            if (descriptor != null) {
+                if (tun === descriptor) tun = null
+                closeTunAfterHev(descriptor, hevStopped)
+            }
+            return
         }
         if (descriptor != null) {
             if (tun === descriptor) tun = null
@@ -1836,9 +1996,13 @@ class LiteVpnService : VpnService() {
         if (rootMode) {
             try { RootProxyManager.stop(this) } catch (_: Exception) {}
         }
-        try { HevTunCore.stop() } catch (_: Exception) {}
+        // 1.0.7 (B-4): only close the tun once hev has really
+        // stopped — otherwise the close waits on a background thread.
+        val hevStopped = try { HevTunCore.stop() } catch (_: Exception) { false }
         try { XrayController.stop() } catch (_: Exception) {}
-        try { tun?.close() } catch (_: Exception) {}
+        val descriptor = tun
+        tun = null
+        closeTunAfterHev(descriptor, hevStopped)
         super.onDestroy()
     }
 }
