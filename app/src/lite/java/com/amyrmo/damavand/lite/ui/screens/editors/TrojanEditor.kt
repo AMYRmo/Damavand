@@ -33,6 +33,8 @@ internal fun TrojanEditor(ctx: EditorCtx) {
             value = f("sni"),
             onValueChange = { setF("sni", it) }
         )
+        // 1.0.6 (PattNG P76): TCP user timeout.
+        TcpUserTimeoutField(ctx)
     }
     // 3.2.7 (PattNG stream security).
     ManualSection(
