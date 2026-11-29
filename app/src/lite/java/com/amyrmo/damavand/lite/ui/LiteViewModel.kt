@@ -31,6 +31,7 @@ import com.amyrmo.damavand.lite.aether.AetherKeysSettings
 import com.amyrmo.damavand.lite.aether.AetherSettings
 import com.amyrmo.damavand.lite.aether.PsiphonServerList
 import com.amyrmo.damavand.lite.BackupManager
+import com.amyrmo.damavand.lite.WebDavManager
 import com.amyrmo.damavand.lite.GeoDownloader
 import com.amyrmo.damavand.lite.LiteVpnService
 import com.amyrmo.damavand.lite.LocaleHelper
@@ -1845,14 +1846,28 @@ class LiteViewModel(app: Application) : AndroidViewModel(app) {
 
     /**
      * Import a predefined routing ruleset (3.2.0, PattNG): bypass-Iran
-     * (Iranian domains + IPs direct) or block-ads. Existing patterns
-     * are not duplicated.
+     * (Iranian domains + IPs direct), bypass-Russia, or block-ads.
+     * Existing patterns are not duplicated.
+     *
+     * 1.0.5: the Iran preset is the full PattNG WHITE_IRAN set
+     * (geosite:geolocation-ir + geoip:ir were already there; domain:ir
+     * + geosite:category-ir are new) and the Russia preset is new
+     * (PattNG WHITE_RUSSIA). The preset's other rules — bittorrent,
+     * ads, UDP/443, LAN — are already built into the config
+     * (assemble), so they are not duplicated here; RoutingRule cannot
+     * express a port rule, so the UDP/443 block stays out.
      */
     fun importRoutingPreset(preset: String) {
         val rules: List<Triple<String, String, String>> = when (preset) {
             "bypass_ir" -> listOf(
                 Triple(strings.getString(R.string.routing_preset_iran_domains), "geosite:geolocation-ir", "direct"),
                 Triple(strings.getString(R.string.routing_preset_iran_ips), "geoip:ir", "direct"),
+                Triple(strings.getString(R.string.routing_preset_iran_domain_ir), "domain:ir", "direct"),
+                Triple(strings.getString(R.string.routing_preset_iran_category), "geosite:category-ir", "direct"),
+            )
+            "bypass_ru" -> listOf(
+                Triple(strings.getString(R.string.routing_preset_russia_domains), "geosite:category-ru", "direct"),
+                Triple(strings.getString(R.string.routing_preset_russia_ips), "geoip:ru", "direct"),
             )
             "block_ads" -> listOf(
                 Triple(strings.getString(R.string.routing_preset_ads), "geosite:category-ads-all", "block"),
@@ -2006,6 +2021,57 @@ class LiteViewModel(app: Application) : AndroidViewModel(app) {
                     // are new data — refresh the Stats tab and re-read
                     // the restored selected id, or Stats keeps showing
                     // pre-import usage until restart.
+                    refreshUsage()
+                    runCatching { _selectedId.value = settings.selectedProfileIdNow() }
+                }
+                onResult(ok)
+            }
+        }
+    }
+
+    // ---- WebDAV backup (1.0.5, PattNG) ----
+
+    val webdavUrl = settings.webdavUrl
+    val webdavUser = settings.webdavUser
+    val webdavPass = settings.webdavPass
+    val webdavPath = settings.webdavPath
+
+    fun setWebdavUrl(v: String) = viewModelScope.launch { settings.setWebdavUrl(v) }
+    fun setWebdavUser(v: String) = viewModelScope.launch { settings.setWebdavUser(v) }
+    fun setWebdavPass(v: String) = viewModelScope.launch { settings.setWebdavPass(v) }
+    fun setWebdavPath(v: String) = viewModelScope.launch { settings.setWebdavPath(v) }
+
+    /** Upload the backup bundle to the configured WebDAV server. */
+    fun backupToWebDav(onResult: (Boolean) -> Unit) {
+        viewModelScope.launch(Dispatchers.IO) {
+            val ok = try {
+                val config = settings.webdavConfigNow()
+                if (config.baseUrl.isBlank()) false
+                else WebDavManager.uploadBackup(config, BackupManager.exportJson(context))
+            } catch (_: Exception) {
+                false
+            }
+            withContext(Dispatchers.Main) { onResult(ok) }
+        }
+    }
+
+    /** Download the backup bundle from the WebDAV server and restore it. */
+    fun restoreFromWebDav(onResult: (Boolean) -> Unit) {
+        viewModelScope.launch(Dispatchers.IO) {
+            val ok = try {
+                val config = settings.webdavConfigNow()
+                val text = if (config.baseUrl.isBlank()) null else WebDavManager.downloadBackup(config)
+                text != null && BackupManager.importJson(context, text)
+            } catch (_: Exception) {
+                false
+            }
+            withContext(Dispatchers.Main) {
+                if (ok) {
+                    refreshProfiles()
+                    refreshChains()
+                    refreshSubscriptions()
+                    refreshRouting()
+                    refreshPerApp()
                     refreshUsage()
                     runCatching { _selectedId.value = settings.selectedProfileIdNow() }
                 }
