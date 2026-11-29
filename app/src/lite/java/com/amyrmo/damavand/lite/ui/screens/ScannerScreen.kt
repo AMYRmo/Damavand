@@ -149,7 +149,16 @@ fun ScannerScreen(vm: LiteViewModel, onBack: () -> Unit) {
                     providerFuture.addListener({
                         // Left the screen before the provider was ready.
                         if (disposed[0]) return@addListener
-                        val provider = providerFuture.get()
+                        // 1.0.7 (U-17): get() was outside any try — a
+                        // failed CameraProvider creation crashed on the
+                        // main thread. Leave the screen's empty state
+                        // instead.
+                        val provider = try {
+                            providerFuture.get()
+                        } catch (e: Exception) {
+                            if (e is InterruptedException) Thread.currentThread().interrupt()
+                            return@addListener
+                        }
                         val preview = Preview.Builder().build().also {
                             it.setSurfaceProvider(previewView.surfaceProvider)
                         }
