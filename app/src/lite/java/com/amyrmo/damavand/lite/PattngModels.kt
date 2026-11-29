@@ -24,10 +24,6 @@ data class Subscription(
     /** Servers added by the last successful update (ZedSecure
      * `serverCount`); 0 = not yet updated. */
     val serverCount: Int = 0,
-    /** Per-subscription User-Agent override (ZedSecure): null/blank
-     * = the default UA. One of the [SubscriptionUserAgents] values
-     * or a custom string. */
-    val userAgent: String? = null,
     // 1.0.9 (ZedSecure): usage from the `subscription-userinfo`
     // response header — null = "the panel did not report it", which
     // is different from 0. [used] is derived, never stored.
@@ -72,31 +68,6 @@ data class Subscription(
         else (upload ?: 0L) + (download ?: 0L)
     /** A manual group, not a fetchable subscription. */
     val isGroup: Boolean get() = url.isBlank() || url.startsWith("group://")
-}
-
-/**
- * The User-Agent values a subscription may carry (1.0.9, ZedSecure
- * `ConfigRepository` UAs): the default is Damavand's own UA; the
- * v2rayNG one is what many providers require before they send their
- * JSON custom configs (see `subs_ua_hint`); sing-box is the SFA UA
- * used as the last retry. [Subscription.resolveUserAgent] maps a
- * stored value (null/blank = default) to the header string.
- */
-object SubscriptionUserAgents {
-    const val DEFAULT = "DamavandLite/2.0.2"
-    const val V2RAYNG = "v2rayNG/2.0.2"
-    const val ZEDSECURE = "ZedSecure/3.2.0"
-    const val SING_BOX = "SFA/1.14.4 (sing-box 1.14.4)"
-
-    fun resolve(stored: String?): String = when (val v = stored?.trim().orEmpty()) {
-        "" -> DEFAULT
-        else -> v
-    }
-
-    /** The UA retry chain (ZedSecure `updateSubscription`): the
-     * primary first, then the others, skipping duplicates. */
-    fun retryChain(primary: String): List<String> =
-        listOf(primary, V2RAYNG, DEFAULT, SING_BOX).distinct()
 }
 
 /**
