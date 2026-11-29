@@ -25,4 +25,8 @@ object RootConfig {
     const val V6_PRE_CHAIN = "CORE6_PRE"
     const val LAN_DNS = "1.1.1.1"
     const val OOM_SCORE = "-1000"
+    // 1.0.6 (PattNG P76, 5f7031fa): the hotspot/tethering DNS
+    // daemon's UID. Its queries must stay direct when LAN sharing
+    // is OFF, or the hotspot's own DNS (and FakeDNS) breaks.
+    const val ROOT_DNS_TETHER_UID = 1052
 }
