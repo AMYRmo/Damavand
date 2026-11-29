@@ -49,6 +49,8 @@ import androidx.compose.runtime.Composable
 import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.collectAsState
 import androidx.compose.runtime.getValue
+import androidx.compose.runtime.key
+import androidx.compose.runtime.mutableIntStateOf
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
 import androidx.compose.runtime.rememberCoroutineScope
@@ -165,6 +167,10 @@ fun ServersScreen(
     var showAddSheet by remember { mutableStateOf(false) }
     var addInitialUrl by remember { mutableStateOf("") }
     var showAddDialog by rememberSaveable { mutableStateOf(false) }
+    // 1.0.7 (U-12): every opening of the add dialog gets a fresh
+    // session key — rememberSaveable inside the dialog would
+    // otherwise restore the previous opening's typed URL.
+    var addDialogSession by remember { mutableIntStateOf(0) }
     // 3.2.0 (PattNG): manual per-protocol editor dialog.
     var showManualDialog by rememberSaveable { mutableStateOf(false) }
     // 3.2.10 (Aether): the Aether profile editor dialog.
@@ -329,8 +335,9 @@ fun ServersScreen(
     // LocateSelected; 3.2.2: horizontal cards — select its group
     // and scroll to its row. Item layout: 0 header, 1 test-all,
     // 2 chain-pick banner (pick mode only), then one item per
-    // chain, then the card row, then the Auto card (when shown),
-    // then the selected group's rows.
+    // chain, then the group-chips row, then the selected
+    // subscription's provider card (subscription groups only),
+    // then the Auto card (when shown), then the selected group's rows.
     fun locateSelected() {
         val targetId = selectedId ?: return
         searchQuery = ""
@@ -355,10 +362,24 @@ fun ServersScreen(
         // 1.0.1.5: except when the group has no usable Auto member —
         // then the card is hidden (see the Auto card above).
         val autoShown = if (group.profiles.any { !it.isAether && it.proto != "custom" }) 1 else 0
-        val target = 2 + banner + chains.size + 1 + autoShown + rowPos
+        // 1.0.7 (U-9): the old formula counted the chips row but NOT
+        // the provider card — the target landed one row too high
+        // whenever the selected group was a subscription.
+        val providerShown = if (subscriptions.any { it.url == group.key }) 1 else 0
+        val target = 2 + banner + chains.size + 1 + providerShown + autoShown + rowPos
         scope.launch {
-            kotlinx.coroutines.delay(150)
-            listState.scrollToItem(target)
+            // 1.0.7 (U-9): the old delay(150) guessed when the async
+            // group selection (a DataStore write) would land — if it
+            // was slower, the scroll ran against the old list. Wait
+            // for the selection itself instead, bounded so a lost
+            // write never hangs the tap.
+            val deadline = System.currentTimeMillis() + 2_000L
+            while (vm.selectedGroupKey.value != group.key && System.currentTimeMillis() < deadline) {
+                kotlinx.coroutines.delay(50)
+            }
+            val count = listState.layoutInfo.totalItemsCount
+            val index = if (count > 0) target.coerceIn(0, count - 1) else target
+            listState.scrollToItem(index)
         }
     }
 
@@ -968,6 +989,7 @@ fun ServersScreen(
                             showAddSheet = false
                             if (clip.contains("://")) {
                                 addInitialUrl = clip.trim()
+                                addDialogSession++
                                 showAddDialog = true
                             } else {
                                 AppNotificationManager.show(context.getString(R.string.add_clipboard_empty))
@@ -979,6 +1001,7 @@ fun ServersScreen(
                         onClick = {
                             showAddSheet = false
                             addInitialUrl = ""
+                            addDialogSession++
                             showAddDialog = true
                         }
                     )
@@ -987,6 +1010,7 @@ fun ServersScreen(
                         onClick = {
                             showAddSheet = false
                             addInitialUrl = ""
+                            addDialogSession++
                             showAddDialog = true
                         }
                     )
@@ -1041,11 +1065,15 @@ fun ServersScreen(
     }
 
     if (showAddDialog) {
-        AddSubscriptionDialog(
-            vm = vm,
-            initialUrl = addInitialUrl,
-            onDismiss = { showAddDialog = false }
-        )
+        // 1.0.7 (U-12): the session key makes each opening start
+        // from initialUrl, not from the previous opening's typing.
+        key(addDialogSession) {
+            AddSubscriptionDialog(
+                vm = vm,
+                initialUrl = addInitialUrl,
+                onDismiss = { showAddDialog = false }
+            )
+        }
     }
 
     // 3.2.0 (PattNG): manual per-protocol editor.
@@ -2145,16 +2173,19 @@ private fun ServerRow(
     }
 }
 
-/** Ping as a colored chip: green <150, amber <400, red above. */
+/** Ping as a colored chip: green <150, grey ≤300, red above (one rule — LiteFormat.pingLevel). */
 @Composable
 private fun PingChip(profile: Profile, isTesting: Boolean, onPing: () -> Unit) {
     val (text, color) = when {
         isTesting -> "…" to LiteColors.textMuted
         profile.lastTestedAt == 0L -> stringResource(R.string.server_ping) to LiteColors.textMuted
         profile.lastPingMs < 0 -> stringResource(R.string.ping_failed) to LiteColors.error
-        profile.lastPingMs < 150 -> LiteFormat.formatPing(profile.lastPingMs) to LiteColors.green
-        profile.lastPingMs < 400 -> LiteFormat.formatPing(profile.lastPingMs) to LiteColors.textSecondary
-        else -> LiteFormat.formatPing(profile.lastPingMs) to LiteColors.error
+        // 1.0.7 (U-14): was grey below 400 — one ping rule everywhere now.
+        else -> LiteFormat.formatPing(profile.lastPingMs) to when (LiteFormat.pingLevel(profile.lastPingMs)) {
+            0 -> LiteColors.green
+            1 -> LiteColors.textSecondary
+            else -> LiteColors.error
+        }
     }
     Box(
         modifier = Modifier
