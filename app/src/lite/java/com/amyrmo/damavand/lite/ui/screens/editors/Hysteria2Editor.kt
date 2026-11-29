@@ -21,11 +21,13 @@ import com.amyrmo.damavand.lite.ui.theme.Vazirmatn
  * button runs a TLS handshake (CertPinFetcher) and writes the leaf
  * SHA-256 into the pin field.
  *
- * Not ported: bandwidth (brutalUp/Down) and port hopping — the
- * fork's QuicParamsConfig has brutalUp/Down but its Bandwidth
- * string format is unverified, and it has no quicParams.udpHop
- * field at all (port hopping would be silently dropped), so
- * neither gets a field until the fork mapping is verified.
+ * 1.0.8 (slice 5): bandwidth (brutalUp/Down) + port hopping.
+ * Bandwidth is a Bandwidth string ("100Mbps"); the fork's
+ * QuicParamsConfig has brutalUp/Down and its Bandwidth format is
+ * now verified (number + unit, /8 to bytes/s, min 65536 B/s).
+ * Hopping is translated to the fork's finalmask `udphop` mask —
+ * PattNG's quicParams.udpHop field does not exist in the fork and
+ * would be silently dropped.
  */
 @Composable
 internal fun Hysteria2Editor(ctx: EditorCtx) {
@@ -97,6 +99,35 @@ internal fun Hysteria2Editor(ctx: EditorCtx) {
     }
     // 3.2.9 (PattNG): ECH + pinning ride on Hysteria2 too (its
     // blank security is TLS).
+    // 1.0.8 (slice 5, PattNG Hysteria2 bandwidth + port hopping):
+    // bandwidth is a Bandwidth string ("100Mbps" — the fork parses
+    // number+unit, /8 to bytes/s, min 65536 B/s; a bare number is
+    // bytes and is dropped). Hopping rides `mport` + `hopinterval`
+    // on the link; the fork translates it to the finalmask `udphop`
+    // mask (PattNG's quicParams.udpHop does not exist in the fork).
+    // Hop fields only work against a server that hops the same
+    // ports — on a normal Hysteria2 server they break the
+    // connection after the first hop.
+    ManualField(
+        labelRes = R.string.manual_brutal_up,
+        value = f("brutalUp"),
+        onValueChange = { setF("brutalUp", it.filter { c -> c.isDigit() || c == '.' || c.isLetter() }) }
+    )
+    ManualField(
+        labelRes = R.string.manual_brutal_down,
+        value = f("brutalDown"),
+        onValueChange = { setF("brutalDown", it.filter { c -> c.isDigit() || c == '.' || c.isLetter() }) }
+    )
+    ManualField(
+        labelRes = R.string.manual_hop_ports,
+        value = f("hopPorts"),
+        onValueChange = { setF("hopPorts", it.filter { c -> c.isDigit() || c == '-' || c == ',' }) }
+    )
+    ManualField(
+        labelRes = R.string.manual_hop_interval,
+        value = f("hopInterval"),
+        onValueChange = { setF("hopInterval", it.filter { c -> c.isDigit() || c == '-' }) }
+    )
     ManualSection(
         titleRes = R.string.manual_section_ech,
         expanded = ctx.showEch,
