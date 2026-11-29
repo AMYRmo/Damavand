@@ -43,8 +43,12 @@ object HttpFetch {
         connectTimeoutMs: Int,
         readTimeoutMs: Int,
         userAgent: String,
+        // 1.0.6 (PattNG P76, ruleset import): an explicit HTTP proxy
+        // for the default-route attempt (the local HTTP proxy on
+        // socksPort+1 while the VPN is on). Null = direct.
+        proxy: java.net.Proxy? = null,
     ): HttpURLConnection? {
-        return when (val outcome = openConnectionDetailed(context, url, connectTimeoutMs, readTimeoutMs, userAgent)) {
+        return when (val outcome = openConnectionDetailed(context, url, connectTimeoutMs, readTimeoutMs, userAgent, proxy)) {
             is Outcome.Ok -> outcome.connection
             else -> null
         }
@@ -56,17 +60,23 @@ object HttpFetch {
         connectTimeoutMs: Int,
         readTimeoutMs: Int,
         userAgent: String,
+        proxy: java.net.Proxy? = null,
     ): Outcome {
         var lastStatus: Int? = null
-        // Attempt 1: the default route (through the VPN when it is on).
-        try {
-            val conn = (URL(url).openConnection() as HttpURLConnection).apply {
-                configure(connectTimeoutMs, readTimeoutMs, userAgent)
-            }
-            if (conn.responseCode in 200..299) return Outcome.Ok(conn)
-            lastStatus = conn.responseCode
-            conn.disconnect()
-        } catch (_: Exception) {
+        // Attempt 1: the default route (through the VPN when it is on),
+        // or through the given proxy when one is passed. The no-arg
+        // openConnection() is kept for the direct case, so a system
+        // (Wi-Fi) proxy still applies there as before.
+        when (val r = fetchWithRedirects(
+            { u ->
+                if (proxy != null) URL(u).openConnection(proxy) as HttpURLConnection
+                else URL(u).openConnection() as HttpURLConnection
+            },
+            url, connectTimeoutMs, readTimeoutMs, userAgent,
+        )) {
+            is Outcome.Ok -> return r
+            is Outcome.HttpError -> lastStatus = r.status
+            is Outcome.Failed -> {}
         }
         // Attempt 2: each non-VPN network, bypassing the tunnel.
         val cm = context.getSystemService(Context.CONNECTIVITY_SERVICE) as? ConnectivityManager
@@ -75,17 +85,69 @@ object HttpFetch {
             val caps = runCatching { cm.getNetworkCapabilities(network) }.getOrNull() ?: continue
             if (!caps.hasCapability(NetworkCapabilities.NET_CAPABILITY_INTERNET)) continue
             if (caps.hasTransport(NetworkCapabilities.TRANSPORT_VPN)) continue
-            try {
-                val conn = (network.openConnection(URL(url)) as HttpURLConnection).apply {
-                    configure(connectTimeoutMs, readTimeoutMs, userAgent)
-                }
-                if (conn.responseCode in 200..299) return Outcome.Ok(conn)
-                lastStatus = conn.responseCode
-                conn.disconnect()
-            } catch (_: Exception) {
+            when (val r = fetchWithRedirects(
+                { u -> network.openConnection(URL(u)) as HttpURLConnection },
+                url, connectTimeoutMs, readTimeoutMs, userAgent,
+            )) {
+                is Outcome.Ok -> return r
+                is Outcome.HttpError -> lastStatus = r.status
+                is Outcome.Failed -> {}
             }
         }
         return lastStatus?.let { Outcome.HttpError(it) } ?: Outcome.Failed
+    }
+
+    /**
+     * One fetch with a manual redirect loop (1.0.6, PattNG P76,
+     * 96333136): at most 3 redirects, and an HTTPS -> HTTP
+     * downgrade is never followed (the subscription content would
+     * travel in cleartext). HttpURLConnection's automatic
+     * redirect handling has neither limit, so it is disabled in
+     * [HttpURLConnection.configure] and the loop below does it.
+     * The only header we send is User-Agent, so there is no
+     * credential to strip on a cross-origin hop.
+     */
+    private fun fetchWithRedirects(
+        open: (String) -> HttpURLConnection,
+        url: String,
+        connectTimeoutMs: Int,
+        readTimeoutMs: Int,
+        userAgent: String,
+    ): Outcome {
+        var current = url
+        var redirects = 0
+        while (true) {
+            val conn = try {
+                open(current).apply { configure(connectTimeoutMs, readTimeoutMs, userAgent) }
+            } catch (_: Exception) {
+                return Outcome.Failed
+            }
+            val code = try {
+                conn.responseCode
+            } catch (_: Exception) {
+                conn.disconnect()
+                return Outcome.Failed
+            }
+            if (code in 200..299) return Outcome.Ok(conn)
+            if (code in setOf(301, 302, 303, 307, 308) && redirects < 3) {
+                val location = conn.getHeaderField("Location")
+                conn.disconnect()
+                if (location.isNullOrBlank()) return Outcome.HttpError(code)
+                val next = try {
+                    URL(URL(current), location)
+                } catch (_: Exception) {
+                    return Outcome.HttpError(code)
+                }
+                if (URL(current).protocol == "https" && next.protocol != "https") {
+                    return Outcome.Failed
+                }
+                current = next.toString()
+                redirects++
+                continue
+            }
+            conn.disconnect()
+            return Outcome.HttpError(code)
+        }
     }
 
     private fun HttpURLConnection.configure(
@@ -96,6 +158,7 @@ object HttpFetch {
         connectTimeout = connectTimeoutMs
         readTimeout = readTimeoutMs
         setRequestProperty("User-Agent", userAgent)
-        instanceFollowRedirects = true
+        // Manual redirect loop in fetchWithRedirects (1.0.6).
+        instanceFollowRedirects = false
     }
 }
