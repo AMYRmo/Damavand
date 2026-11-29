@@ -527,6 +527,20 @@
     <string name="subs_preset_ciphers">Cipher suites (cs)</string>
     <string name="subs_preset_ech">پیکربندی ECH (ech)</string>
     <string name="subs_imported">سابسکریپشن «%1$s» اضافه شد — %2$d سرور</string>
+    <!-- 1.0.11 (ZedSecure, verbatim) -->
+    <string name="servers_imported">%1$d سرور اضافه شد</string>
+    <string name="subs_saved_unreachable">سابسکریپشن «%1$s» ذخیره شد، اما الان دانلود نشد. وقتی وصل شدید آن را به‌روز کنید.</string>
+    <string name="qr_too_large">این کانفیگ برای کد QR بزرگ است. از اشتراک‌گذاری یا کپی استفاده کنید.</string>
+    <string name="action_share_qr">اشتراک با QR</string>
+    <string name="subs_reorder">برای جابه‌جایی بکشید</string>
+    <string name="settings_sub_interval">فاصله به‌روزرسانی</string>
+    <string name="settings_sub_interval_hour">هر ساعت</string>
+    <string name="settings_sub_interval_hours">هر %1$s ساعت</string>
+    <string name="settings_sub_interval_day">هر روز</string>
+    <string name="settings_sub_interval_days">هر %1$s روز</string>
+    <string name="settings_sub_interval_week">هر هفته</string>
+    <string name="settings_sub_interval_provider_title">فاصلهٔ کوتاه‌تر اعمال می‌شود</string>
+    <string name="settings_sub_interval_provider_body">اگر ارائه‌دهنده فاصلهٔ به‌روزرسانی خودش را بفرستد، سابسکریپشن با هر کدام که کوتاه‌تر است به‌روز می‌شود: فاصلهٔ ارائه‌دهنده یا فاصلهٔ شما. به‌روزرسانی حتی وقتی وصل هستید هم انجام می‌شود.</string>
 
     <!-- 3.1.0 — PattNG: routing -->
     <string name="routing_title">مسیریابی</string>
