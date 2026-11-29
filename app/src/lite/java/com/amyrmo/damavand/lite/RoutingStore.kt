@@ -23,7 +23,12 @@ class RoutingStore(private val context: Context) {
     // while the UI toggles packages or edits rules, and a torn file
     // used to load as the empty default and then be saved empty,
     // wiping the rules / per-app list / usage history for good.
-    private val fileLock = Any()
+    // 1.0.4 (C-1): the lock is process-wide now, not per-instance —
+    // the ViewModel, the service's usage poller and the UI each build
+    // their own RoutingStore, so per-instance locks never excluded
+    // each other and a rule / per-app list / usage history could be
+    // silently overwritten with a stale copy.
+    private val fileLock: Any get() = FILE_LOCK
 
     /** Atomic write (same pattern as ProfileRepository): never truncate the live file. */
     private fun atomicWrite(file: File, text: String) {
@@ -55,6 +60,7 @@ class RoutingStore(private val context: Context) {
             if (!routingFile.exists()) return RoutingConfig()
             json.decodeFromString<RoutingConfig>(routingFile.readText())
         } catch (_: Exception) {
+            preserveCorrupt(routingFile)
             RoutingConfig()
         }
     }
@@ -100,6 +106,7 @@ class RoutingStore(private val context: Context) {
             if (!perAppFile.exists()) return PerAppConfig()
             json.decodeFromString<PerAppConfig>(perAppFile.readText())
         } catch (_: Exception) {
+            preserveCorrupt(perAppFile)
             PerAppConfig()
         }
     }
@@ -137,6 +144,24 @@ class RoutingStore(private val context: Context) {
 
     companion object {
         const val USAGE_RETENTION_DAYS = 30
+
+        /** One lock for the whole process (1.0.4, C-1). See fileLock. */
+        private val FILE_LOCK = Any()
+    }
+
+    /**
+     * 1.0.4 (C-4): same rule as ProfileRepository — a corrupt file is
+     * preserved under a .corrupt-<time> name instead of silently
+     * returning the default, or the next save wipes the data for good.
+     */
+    private fun preserveCorrupt(file: File) {
+        runCatching {
+            val bad = File(
+                file.parent,
+                file.name + ".corrupt-" + System.currentTimeMillis(),
+            )
+            file.renameTo(bad)
+        }
     }
 
     private fun todayKey(): String = java.time.LocalDate.now().toString()
@@ -177,6 +202,10 @@ class RoutingStore(private val context: Context) {
             if (pruned.size != days.size) saveUsageDays(pruned)
             pruned
         } catch (_: Exception) {
+            // 1.0.4 (C-4): a corrupt usage file used to read as empty
+            // and the next recordUsage saved the empty map, wiping the
+            // 30-day history. Preserve the bytes instead.
+            preserveCorrupt(usageFile)
             emptyMap()
         }
     }
