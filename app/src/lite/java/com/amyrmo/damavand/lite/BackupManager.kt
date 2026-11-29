@@ -121,23 +121,28 @@ object BackupManager {
             settings.put("asset_geosite_url", store.assetGeositeUrl.first())
             settings.put("asset_psiphon_url", store.assetPsiphonUrl.first())
         }
-        return JSONObject()
-            .put("version", VERSION)
-            .put("profiles", read("profiles.json"))
-            .put("chains", read("chains.json"))
-            .put("subscriptions", read("subscriptions.json"))
-            .put("routing", readObj("routing.json"))
-            .put("perapp", readObj("perapp.json"))
-            .put("usage", readObj("usage.json"))
-            // 1.0.1.2 (#87): the deleted-links blocklist — without it
-            // a restore resurrects profiles the user deleted on the
-            // next subscription refresh.
-            .put("deleted_links", read("deleted-links.json"))
-            // 1.0.1.2 (#87): the Aether work dir (identity + configs)
-            // as base64, so Aether identities survive a restore.
-            .put("aether_files", aetherFiles(File(filesDir, "aether")))
-            .put("settings", settings)
-            .toString(2)
+        // 1.0.4 (C-2): the file reads run under the process-wide lock,
+        // or a concurrent refresh / ping save hands export a half-old,
+        // half-new snapshot.
+        return synchronized(ProfileRepository.FILE_LOCK) {
+            JSONObject()
+                .put("version", VERSION)
+                .put("profiles", read("profiles.json"))
+                .put("chains", read("chains.json"))
+                .put("subscriptions", read("subscriptions.json"))
+                .put("routing", readObj("routing.json"))
+                .put("perapp", readObj("perapp.json"))
+                .put("usage", readObj("usage.json"))
+                // 1.0.1.2 (#87): the deleted-links blocklist — without it
+                // a restore resurrects profiles the user deleted on the
+                // next subscription refresh.
+                .put("deleted_links", read("deleted-links.json"))
+                // 1.0.1.2 (#87): the Aether work dir (identity + configs)
+                // as base64, so Aether identities survive a restore.
+                .put("aether_files", aetherFiles(File(filesDir, "aether")))
+                .put("settings", settings)
+                .toString(2)
+        }
     }
 
     /**
@@ -192,13 +197,22 @@ object BackupManager {
         )
         for (key in booleans) {
             val v = settings.opt(key)
-            if (v != null && v !== JSONObject.NULL && v !is Boolean) {
+            // 1.0.4 (C-18): a JSON null used to pass validation and then
+            // throw in getBoolean mid-apply — after the data files were
+            // already swapped in. Null is not a value for a known key.
+            if (v === JSONObject.NULL) {
+                throw IllegalArgumentException("setting $key is null")
+            }
+            if (v != null && v !is Boolean) {
                 throw IllegalArgumentException("setting $key is not a boolean")
             }
         }
         for (key in strings) {
             val v = settings.opt(key)
-            if (v != null && v !== JSONObject.NULL && v !is String) {
+            if (v === JSONObject.NULL) {
+                throw IllegalArgumentException("setting $key is null")
+            }
+            if (v != null && v !is String) {
                 throw IllegalArgumentException("setting $key is not a string")
             }
         }
@@ -230,53 +244,63 @@ object BackupManager {
             val settings = bundle.optJSONObject("settings")
             if (settings != null) validateSettings(settings)
             val filesDir = context.filesDir
-            // Stage every file to a temp first; a failure here leaves
-            // the live data untouched.
-            val staged = mutableListOf<Pair<File, File>>()
-            fun stage(name: String, value: Any?) {
-                if (value == null) return
-                val tmp = File(filesDir, "$name.tmp")
-                tmp.writeText(value.toString())
-                staged += tmp to File(filesDir, name)
-            }
-            try {
-                stage("profiles.json", bundle.optJSONArray("profiles"))
-                stage("chains.json", bundle.optJSONArray("chains"))
-                stage("subscriptions.json", bundle.optJSONArray("subscriptions"))
-                stage("routing.json", bundle.optJSONObject("routing"))
-                stage("perapp.json", bundle.optJSONObject("perapp"))
-                stage("usage.json", bundle.optJSONObject("usage"))
-                stage("deleted-links.json", bundle.optJSONArray("deleted_links"))
-            } catch (_: Exception) {
-                staged.forEach { (tmp, _) -> runCatching { tmp.delete() } }
-                return false
-            }
-            // All staged — swap them in. Each live file is backed up
-            // first, so a failure mid-swap rolls back to the previous
-            // generation instead of leaving mixed data (1.0.1.18, #88).
-            val swapped = mutableListOf<Pair<File, File>>()
-            try {
-                staged.forEach { (tmp, target) ->
-                    val backup = if (target.exists()) File(filesDir, target.name + ".bak") else null
-                    if (backup != null) {
-                        if (!target.renameTo(backup)) throw java.io.IOException("backup failed for ${target.name}")
-                        swapped += backup to target
-                    }
-                    if (!tmp.renameTo(target)) {
-                        tmp.copyTo(target, overwrite = true)
-                        tmp.delete()
-                    }
+            // 1.0.4 (C-2): the whole stage+swap runs under the
+            // process-wide lock. BackupManager never used FILE_LOCK, so
+            // a subscription refresh or a ping save could land in the
+            // middle of a restore and resurrect pre-restore data — and
+            // the staged "<file>.tmp" names collided with
+            // ProfileRepository's own temp files. (The lock is held
+            // across the whole block, so a refresh merge that re-reads
+            // under the same lock sees the restored files.)
+            synchronized(ProfileRepository.FILE_LOCK) {
+                // Stage every file to a temp first; a failure here leaves
+                // the live data untouched.
+                val staged = mutableListOf<Pair<File, File>>()
+                fun stage(name: String, value: Any?) {
+                    if (value == null) return
+                    val tmp = File(filesDir, "$name.tmp")
+                    tmp.writeText(value.toString())
+                    staged += tmp to File(filesDir, name)
                 }
-                swapped.forEach { (backup, _) -> runCatching { backup.delete() } }
-            } catch (_: Exception) {
-                swapped.forEach { (backup, target) ->
-                    runCatching {
-                        target.delete()
-                        backup.renameTo(target)
-                    }
+                try {
+                    stage("profiles.json", bundle.optJSONArray("profiles"))
+                    stage("chains.json", bundle.optJSONArray("chains"))
+                    stage("subscriptions.json", bundle.optJSONArray("subscriptions"))
+                    stage("routing.json", bundle.optJSONObject("routing"))
+                    stage("perapp.json", bundle.optJSONObject("perapp"))
+                    stage("usage.json", bundle.optJSONObject("usage"))
+                    stage("deleted-links.json", bundle.optJSONArray("deleted_links"))
+                } catch (_: Exception) {
+                    staged.forEach { (tmp, _) -> runCatching { tmp.delete() } }
+                    return false
                 }
-                staged.forEach { (tmp, _) -> runCatching { tmp.delete() } }
-                return false
+                // All staged — swap them in. Each live file is backed up
+                // first, so a failure mid-swap rolls back to the previous
+                // generation instead of leaving mixed data (1.0.1.18, #88).
+                val swapped = mutableListOf<Pair<File, File>>()
+                try {
+                    staged.forEach { (tmp, target) ->
+                        val backup = if (target.exists()) File(filesDir, target.name + ".bak") else null
+                        if (backup != null) {
+                            if (!target.renameTo(backup)) throw java.io.IOException("backup failed for ${target.name}")
+                            swapped += backup to target
+                        }
+                        if (!tmp.renameTo(target)) {
+                            tmp.copyTo(target, overwrite = true)
+                            tmp.delete()
+                        }
+                    }
+                    swapped.forEach { (backup, _) -> runCatching { backup.delete() } }
+                } catch (_: Exception) {
+                    swapped.forEach { (backup, target) ->
+                        runCatching {
+                            target.delete()
+                            backup.renameTo(target)
+                        }
+                    }
+                    staged.forEach { (tmp, _) -> runCatching { tmp.delete() } }
+                    return false
+                }
             }
             // 1.0.1.2 (#87): the Aether work dir. Paths are confined
             // to the aether dir — a crafted bundle must not write
