@@ -113,6 +113,14 @@ class SettingsStore(private val context: Context) {
         val KEY_ASSET_GEOIP_URL = stringPreferencesKey("asset_geoip_url")
         val KEY_ASSET_GEOSITE_URL = stringPreferencesKey("asset_geosite_url")
         val KEY_ASSET_PSIPHON_URL = stringPreferencesKey("asset_psiphon_url")
+        // 1.0.5 (PattNG WebDAV): the WebDAV backup server — base URL,
+        // credentials, remote path (default "backups"). The password
+        // sits in DataStore like the SOCKS password above (PattNG
+        // keeps its WebDAV credentials in MMKV the same way).
+        val KEY_WEBDAV_URL = stringPreferencesKey("webdav_url")
+        val KEY_WEBDAV_USER = stringPreferencesKey("webdav_user")
+        val KEY_WEBDAV_PASS = stringPreferencesKey("webdav_pass")
+        val KEY_WEBDAV_PATH = stringPreferencesKey("webdav_path")
     }
 
     val killSwitch: Flow<Boolean> = context.liteDataStore.data.map { it[KEY_KILL_SWITCH] ?: false }
@@ -223,6 +231,15 @@ class SettingsStore(private val context: Context) {
         context.liteDataStore.data.map { it[KEY_ASSET_GEOSITE_URL] ?: "" }
     val assetPsiphonUrl: Flow<String> =
         context.liteDataStore.data.map { it[KEY_ASSET_PSIPHON_URL] ?: "" }
+    // 1.0.5 (PattNG WebDAV).
+    val webdavUrl: Flow<String> =
+        context.liteDataStore.data.map { it[KEY_WEBDAV_URL] ?: "" }
+    val webdavUser: Flow<String> =
+        context.liteDataStore.data.map { it[KEY_WEBDAV_USER] ?: "" }
+    val webdavPass: Flow<String> =
+        context.liteDataStore.data.map { it[KEY_WEBDAV_PASS] ?: "" }
+    val webdavPath: Flow<String> =
+        context.liteDataStore.data.map { it[KEY_WEBDAV_PATH] ?: "backups" }
     val rootLanShare: Flow<Boolean> =
         context.liteDataStore.data.map { it[KEY_ROOT_LAN_SHARE] ?: false }
 
@@ -322,6 +339,19 @@ class SettingsStore(private val context: Context) {
     suspend fun setAssetGeoipUrl(v: String) = context.liteDataStore.edit { it[KEY_ASSET_GEOIP_URL] = v }
     suspend fun setAssetGeositeUrl(v: String) = context.liteDataStore.edit { it[KEY_ASSET_GEOSITE_URL] = v }
     suspend fun setAssetPsiphonUrl(v: String) = context.liteDataStore.edit { it[KEY_ASSET_PSIPHON_URL] = v }
+    // 1.0.5 (PattNG WebDAV).
+    suspend fun setWebdavUrl(v: String) = context.liteDataStore.edit { it[KEY_WEBDAV_URL] = v }
+    suspend fun setWebdavUser(v: String) = context.liteDataStore.edit { it[KEY_WEBDAV_USER] = v }
+    suspend fun setWebdavPass(v: String) = context.liteDataStore.edit { it[KEY_WEBDAV_PASS] = v }
+    suspend fun setWebdavPath(v: String) = context.liteDataStore.edit { it[KEY_WEBDAV_PATH] = v }
+
+    /** The WebDAV backup config snapshot (1.0.5, PattNG). */
+    suspend fun webdavConfigNow(): WebDavConfig = WebDavConfig(
+        baseUrl = webdavUrl.first().trim(),
+        username = webdavUser.first(),
+        password = webdavPass.first(),
+        remotePath = webdavPath.first().trim().ifEmpty { "backups" },
+    )
     suspend fun rootModeNow(): Boolean = rootMode.first()
     suspend fun rootLanShareNow(): Boolean = rootLanShare.first()
     suspend fun socksUserNow(): String = socksUser.first()
