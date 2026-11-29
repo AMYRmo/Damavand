@@ -411,6 +411,16 @@ val CheckVector: ImageVector = buildIcon("check") {
 }
 
 /** Down chevron (collapsible groups). */
+val ChevronUpVector: ImageVector = buildIcon("chevron_up") {
+    strokePath(
+        listOf(
+            PathNode.MoveTo(6f, 15f),
+            PathNode.LineTo(12f, 9f),
+            PathNode.LineTo(18f, 15f)
+        )
+    )
+}
+
 val ChevronDownVector: ImageVector = buildIcon("chevron_down") {
     strokePath(
         listOf(
