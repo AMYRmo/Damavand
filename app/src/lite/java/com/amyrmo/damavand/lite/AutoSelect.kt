@@ -14,7 +14,7 @@ import kotlinx.serialization.json.Json
  * core/AutoSelect.kt + domain/config/AutoSelectConfig.kt:
  *
  * - Auto is a SELECTABLE server, not a toggle: one pseudo-profile per
- *   scope — "auto:all" (every config), "auto:sub:<subscription url>"
+ *   scope — "auto:all" (every config), "auto:sub:<subscription id>"
  *   (one subscription), "auto:manual" (hand-added configs). Tapping it
  *   selects it; the ring connects through it.
  * - The core measures every member (probe every 30 s while active, a
@@ -33,23 +33,23 @@ object AutoSelectIds {
     const val MANUAL = "auto:manual"
     private const val SUBSCRIPTION = "auto:sub:"
 
-    /** The auto id for a group key ("__all__" = all, "" = manual, else a subscription URL). */
+    /** The auto id for a group key ("__all__" = all, "" = manual, else a subscription id). */
     fun ofGroup(groupKey: String): String = when (groupKey) {
         "__all__" -> ALL
         "" -> MANUAL
         else -> SUBSCRIPTION + groupKey
     }
 
-    fun of(subscriptionUrl: String?): String = when (subscriptionUrl) {
+    fun of(subscriptionId: String?): String = when (subscriptionId) {
         null -> ALL
         "" -> MANUAL
-        else -> SUBSCRIPTION + subscriptionUrl
+        else -> SUBSCRIPTION + subscriptionId
     }
 
     fun isAuto(id: String?): Boolean = id != null &&
         (id == ALL || id == MANUAL || (id.startsWith(SUBSCRIPTION) && id.length > SUBSCRIPTION.length))
 
-    /** The group key ("__all__" / "" / subscription URL) behind an auto id. */
+    /** The group key ("__all__" / "" / subscription id) behind an auto id. */
     fun groupKeyOf(id: String): String = when {
         id == ALL -> "__all__"
         id == MANUAL -> ""
