@@ -45,8 +45,10 @@ import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
+import com.amyrmo.damavand.lite.AppNotificationManager
 import com.amyrmo.damavand.lite.R
 import com.amyrmo.damavand.lite.RoutingRule
+import com.amyrmo.damavand.lite.RulesetImporter
 import com.amyrmo.damavand.lite.ui.LiteViewModel
 import com.amyrmo.damavand.lite.ui.components.PlusLineIcon
 import com.amyrmo.damavand.lite.ui.components.TrashLineIcon
@@ -63,6 +65,7 @@ fun RoutingScreen(vm: LiteViewModel, onBack: () -> Unit) {
     val mode by vm.routingMode.collectAsState(initial = "bypass_lan")
     val rules by vm.routingRules.collectAsState()
     var showAddRule by rememberSaveable { mutableStateOf(false) }
+    var showRulesetImport by rememberSaveable { mutableStateOf(false) }
     var ruleToDelete by remember { mutableStateOf<RoutingRule?>(null) }
 
     Column(
@@ -138,6 +141,26 @@ fun RoutingScreen(vm: LiteViewModel, onBack: () -> Unit) {
                         )
                     }
                     Spacer(Modifier.height(12.dp))
+                    // 1.0.6 (PattNG P76, ruleset import): one tap
+                    // imports a ruleset JSON from a URL and converts
+                    // it to ordinary rules (see RulesetImporter).
+                    Box(
+                        modifier = Modifier
+                            .fillMaxWidth()
+                            .border(1.dp, LiteColors.hairline, RoundedCornerShape(12.dp))
+                            .clickable { showRulesetImport = true }
+                            .padding(vertical = 12.dp),
+                        contentAlignment = Alignment.Center
+                    ) {
+                        Text(
+                            text = stringResource(R.string.routing_ruleset_import),
+                            fontSize = 13.sp,
+                            fontWeight = FontWeight.SemiBold,
+                            color = LiteColors.accent,
+                            fontFamily = Vazirmatn
+                        )
+                    }
+                    Spacer(Modifier.height(12.dp))
                     // Built-in rules (3.2.0): the config always applies
                     // these — shown locked, they cannot be edited here.
                     Text(
@@ -191,6 +214,34 @@ fun RoutingScreen(vm: LiteViewModel, onBack: () -> Unit) {
             onAdd = { name, pattern, action ->
                 vm.addRoutingRule(name, pattern, action)
                 showAddRule = false
+            }
+        )
+    }
+    if (showRulesetImport) {
+        // Format strings are resolved here (in composition) and
+        // captured — the import callback runs later, outside
+        // composition, so stringResource cannot be called there.
+        val importedFmt = stringResource(R.string.routing_ruleset_imported)
+        val importedTargetsFmt = stringResource(R.string.routing_ruleset_imported_targets)
+        val failedMsg = stringResource(R.string.routing_ruleset_failed)
+        val emptyMsg = stringResource(R.string.routing_ruleset_empty)
+        RulesetImportDialog(
+            onDismiss = { showRulesetImport = false },
+            onImport = { url ->
+                vm.importRulesetFromUrl(url) { result ->
+                    val msg = when (result) {
+                        is RulesetImporter.ImportResult.Imported ->
+                            if (result.profileTargets > 0) {
+                                String.format(importedTargetsFmt, result.added, result.profileTargets)
+                            } else {
+                                String.format(importedFmt, result.added)
+                            }
+                        RulesetImporter.ImportResult.Failed -> failedMsg
+                        RulesetImporter.ImportResult.Empty -> emptyMsg
+                    }
+                    AppNotificationManager.show(msg)
+                }
+                showRulesetImport = false
             }
         )
     }
@@ -392,7 +443,10 @@ private fun RoutingRuleRow(
                 else -> R.string.routing_action_proxy
             }
             Text(
-                text = stringResource(actionRes),
+                text = stringResource(actionRes) +
+                    // 1.0.6 (PattNG P76): a locked ruleset rule says so
+                    // next to its action, and has no delete button.
+                    if (rule.locked) " • " + stringResource(R.string.routing_rule_locked) else "",
                 fontSize = 12.sp,
                 fontWeight = FontWeight.Bold,
                 color = when (rule.action) {
@@ -416,16 +470,18 @@ private fun RoutingRuleRow(
                 uncheckedBorderColor = LiteColors.hairlineStrong
             )
         )
-        Spacer(Modifier.width(8.dp))
-        Box(
-            modifier = Modifier
-                .size(36.dp)
-                .background(Color.Transparent, CircleShape)
-                .border(1.dp, LiteColors.hairline, CircleShape)
-                .clickable(onClick = onDelete),
-            contentAlignment = Alignment.Center
-        ) {
-            TrashLineIcon(size = 16.dp, color = LiteColors.error)
+        if (!rule.locked) {
+            Spacer(Modifier.width(8.dp))
+            Box(
+                modifier = Modifier
+                    .size(36.dp)
+                    .background(Color.Transparent, CircleShape)
+                    .border(1.dp, LiteColors.hairline, CircleShape)
+                    .clickable(onClick = onDelete),
+                contentAlignment = Alignment.Center
+            ) {
+                TrashLineIcon(size = 16.dp, color = LiteColors.error)
+            }
         }
     }
 }
@@ -546,6 +602,83 @@ private fun AddRuleDialog(
             ) {
                 Text(
                     text = stringResource(R.string.routing_add_rule),
+                    fontSize = 14.sp,
+                    fontWeight = FontWeight.Bold,
+                    color = LiteColors.text,
+                    fontFamily = Vazirmatn
+                )
+            }
+        },
+        dismissButton = {
+            TextButton(onClick = onDismiss) {
+                Text(
+                    text = stringResource(R.string.sub_import_cancel),
+                    fontSize = 14.sp,
+                    color = LiteColors.textSecondary,
+                    fontFamily = Vazirmatn
+                )
+            }
+        },
+        containerColor = LiteColors.surface,
+        shape = RoundedCornerShape(20.dp)
+    )
+}
+
+/**
+ * Ruleset import from a URL (1.0.6, PattNG P76, 43c8b43e): one
+ * text field, no file picker — the VM fetches the JSON array and
+ * converts it to ordinary rules.
+ */
+@Composable
+private fun RulesetImportDialog(
+    onDismiss: () -> Unit,
+    onImport: (String) -> Unit
+) {
+    var url by rememberSaveable { mutableStateOf("") }
+
+    AlertDialog(
+        onDismissRequest = onDismiss,
+        title = {
+            Text(
+                text = stringResource(R.string.routing_ruleset_import),
+                fontSize = 16.sp,
+                fontWeight = FontWeight.Bold,
+                color = LiteColors.text,
+                fontFamily = Vazirmatn
+            )
+        },
+        text = {
+            OutlinedTextField(
+                value = url,
+                onValueChange = { url = it },
+                placeholder = {
+                    Text(
+                        text = stringResource(R.string.routing_ruleset_url_hint),
+                        fontSize = 13.sp,
+                        color = LiteColors.textMuted,
+                        fontFamily = Vazirmatn
+                    )
+                },
+                singleLine = true,
+                textStyle = TextStyle(fontFamily = Vazirmatn, fontSize = 14.sp, color = LiteColors.text),
+                colors = OutlinedTextFieldDefaults.colors(
+                    focusedBorderColor = LiteColors.hairlineStrong,
+                    unfocusedBorderColor = LiteColors.hairline,
+                    cursorColor = LiteColors.accent,
+                    focusedContainerColor = Color.Transparent,
+                    unfocusedContainerColor = Color.Transparent
+                ),
+                shape = RoundedCornerShape(10.dp),
+                modifier = Modifier.fillMaxWidth()
+            )
+        },
+        confirmButton = {
+            TextButton(
+                onClick = { onImport(url) },
+                enabled = url.isNotBlank()
+            ) {
+                Text(
+                    text = stringResource(R.string.routing_ruleset_import),
                     fontSize = 14.sp,
                     fontWeight = FontWeight.Bold,
                     color = LiteColors.text,
