@@ -363,6 +363,11 @@
     <string name="manual_fetch_pin">گرفتن Pin گواهی</string>
     <string name="manual_fetch_pin_ok">Pin گواهی گرفته شد</string>
     <string name="manual_fetch_pin_fail">گرفتن Pin گواهی ناموفق بود</string>
+    <!-- 1.0.8 (slice 5, Hysteria2 bandwidth + port hopping) -->
+    <string name="manual_brutal_up">پهنای باند آپلود (مثل 100Mbps)</string>
+    <string name="manual_brutal_down">پهنای باند دانلود (مثل 100Mbps)</string>
+    <string name="manual_hop_ports">پورت‌های هاپ (مثل 10000-20000)</string>
+    <string name="manual_hop_interval">بازه هاپ (ثانیه، مثل 30)</string>
     <string name="manual_fetch_pin_fetching">در حال گرفتن Pin…</string>
     <string name="manual_warp_private_key">کلید خصوصی WARP</string>
     <string name="manual_warp_public_key">کلید عمومی WARP</string>
