@@ -42,6 +42,7 @@ import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.text.style.TextAlign
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
+import androidx.lifecycle.repeatOnLifecycle
 import com.amyrmo.damavand.lite.Profile
 import com.amyrmo.damavand.lite.R
 import com.amyrmo.damavand.lite.ui.ConnState
@@ -80,7 +81,11 @@ fun StatsScreen(vm: LiteViewModel, connection: ConnectionUiState, scrollState: S
     // leaves the foreground and restarts it on return.
     val lifecycleOwner = androidx.lifecycle.compose.LocalLifecycleOwner.current
     androidx.compose.runtime.LaunchedEffect(lifecycleOwner) {
-        lifecycleOwner.lifecycle.repeatOnLifecycle(androidx.lifecycle.Lifecycle.State.RESUMED) {
+        // 1.0.7 (U-19 fix): the LifecycleOwner overload — the extension
+        // must be imported (repeatOnLifecycle lives in
+        // lifecycle-runtime-ktx); a fully-qualified receiver alone does
+        // not bring an extension into scope.
+        lifecycleOwner.repeatOnLifecycle(androidx.lifecycle.Lifecycle.State.RESUMED) {
             vm.refreshUsage()
             while (true) {
                 kotlinx.coroutines.delay(10_000)
