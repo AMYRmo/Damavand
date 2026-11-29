@@ -363,6 +363,11 @@
     <string name="manual_fetch_pin">Fetch certificate pin</string>
     <string name="manual_fetch_pin_ok">Certificate pin fetched</string>
     <string name="manual_fetch_pin_fail">Could not fetch the certificate pin</string>
+    <!-- 1.0.8 (slice 5, Hysteria2 bandwidth + port hopping) -->
+    <string name="manual_brutal_up">Upload bandwidth (e.g. 100Mbps)</string>
+    <string name="manual_brutal_down">Download bandwidth (e.g. 100Mbps)</string>
+    <string name="manual_hop_ports">Hop ports (e.g. 10000-20000)</string>
+    <string name="manual_hop_interval">Hop interval (seconds, e.g. 30)</string>
     <string name="manual_fetch_pin_fetching">Fetching pin…</string>
     <string name="manual_warp_private_key">WARP private key</string>
     <string name="manual_warp_public_key">WARP public key</string>
