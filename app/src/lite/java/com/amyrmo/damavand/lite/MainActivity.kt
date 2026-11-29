@@ -130,6 +130,16 @@ class MainActivity : ComponentActivity() {
         }
     }
 
+    override fun onResume() {
+        super.onResume()
+        // 1.0.4 (U-4): re-query the service on every resume — a dead
+        // service left the UI showing a stale CONNECTED forever, with
+        // no re-query or watchdog anywhere.
+        runCatching {
+            sendBroadcast(Intent(LiteVpnService.ACTION_QUERY).setPackage(packageName))
+        }
+    }
+
     override fun onSaveInstanceState(outState: Bundle) {
         super.onSaveInstanceState(outState)
         outState.putBoolean(STATE_PENDING_CONNECT, pendingConnect)
