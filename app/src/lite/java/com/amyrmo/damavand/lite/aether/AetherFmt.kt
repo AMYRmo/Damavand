@@ -95,8 +95,15 @@ object AetherFmt {
 
     /** PattNG FmtBase.getQueryParam: the raw query, split and decoded. */
     private fun getQueryParam(uri: java.net.URI): Map<String, String> =
-        uri.rawQuery.split("&")
-            .associate { it.split("=").let { (k, v) -> k to decodeURIComponent(v) } }
+        // 1.0.7 (A-7): a flag without '=' used to throw
+        // IndexOutOfBounds and kill the whole import, and a value
+        // with '=' was cut at the second one. Split on the FIRST '='
+        // only; a bare flag means an empty value.
+        uri.rawQuery.orEmpty().split("&")
+            .associate {
+                val kv = it.split("=", limit = 2)
+                if (kv.size == 2) kv[0] to decodeURIComponent(kv[1]) else kv[0] to ""
+            }
 
     /** PattNG's URI.idnHost: the host with its brackets taken off. */
     private val java.net.URI.idnHost: String
