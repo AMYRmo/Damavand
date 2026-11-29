@@ -1,0 +1,128 @@
+package com.amyrmo.damavand.lite
+
+/**
+ * Subscription response-header parsing + update scheduling (1.0.9,
+ * ZedSecure 3.2.0 `domain/config/SubscriptionHeaders.kt`, ported
+ * verbatim except for the Damavand package and the [SubUserInfo]
+ * meta type — the rules are ZedSecure's, including the ones
+ * Damavand used to get wrong:
+ *
+ * - `subscription-userinfo` splits on `;` AND `,`; numbers parse as
+ *   Double then toLong (panels send `1.5e9`-style values); NaN /
+ *   negative / ≥ Long.MAX_VALUE are dropped, not clamped.
+ * - `total <= 0` is dropped (not reported); `expire <= 0` dropped.
+ * - `expire` is seconds by default, milliseconds when ≥ 10¹¹ — the
+ *   stored `expireAt` is always ms; this is the one place the
+ *   seconds→ms conversion happens.
+ * - `support-url` / `profile-web-page-url` are SEPARATE headers
+ *   (Damavand 3.2.1 used to read them from inside the userinfo
+ *   value, which panels never send).
+ * - `profile-title` decodes exactly like ZedSecure's `decodeTitle`
+ *   (Damavand already had this verbatim as `decodeProfileTitle` —
+ *   it now lives here, as [decodeTitle]).
+ */
+object SubscriptionHeaders {
+
+    /** Parse every subscription header from one response. The
+     * [headers] map is keyed case-insensitively (header names are
+     * lowercased first). */
+    fun parse(headers: Map<String, String>): SubUserInfo {
+        val byName = headers.entries.associate { (k, v) -> k.trim().lowercase() to v }
+        val info = byName["subscription-userinfo"]?.let(::parseUserInfo)
+        return SubUserInfo(
+            upload = info?.upload,
+            download = info?.download,
+            total = info?.total,
+            expireAt = info?.expireAt,
+            title = byName["profile-title"]?.let(::decodeTitle).orEmpty(),
+            updateIntervalHours = byName["profile-update-interval"]?.let(::parseInterval),
+            supportUrl = byName["support-url"]?.let(::httpUrlOrNull).orEmpty(),
+            websiteUrl = byName["profile-web-page-url"]?.let(::httpUrlOrNull).orEmpty(),
+        )
+    }
+
+    /** Parse a `subscription-userinfo` header value. */
+    fun parseUserInfo(value: String): SubUserInfo {
+        val fields = value.split(';', ',')
+            .mapNotNull { part ->
+                val eq = part.indexOf('=')
+                if (eq <= 0) return@mapNotNull null
+                val key = part.substring(0, eq).trim().lowercase()
+                val number = part.substring(eq + 1).trim().toDoubleOrNull()
+                    ?.takeIf { !it.isNaN() && it >= 0 && it < Long.MAX_VALUE.toDouble() }
+                    ?.toLong() ?: return@mapNotNull null
+                key to number
+            }
+            .toMap()
+        return SubUserInfo(
+            upload = fields["upload"],
+            download = fields["download"],
+            total = fields["total"]?.takeIf { it > 0 },
+            expireAt = fields["expire"]?.takeIf { it > 0 }?.let { seconds ->
+                // A value ≥ 100_000_000_000 is already milliseconds.
+                if (seconds >= 100_000_000_000L) seconds else seconds * 1000
+            },
+        )
+    }
+
+    /** Decode a `profile-title` header value (ZedSecure verbatim):
+     * a `base64:` prefix decodes as standard Base64, then URL-safe;
+     * a Latin-1 string with high bytes re-decodes as UTF-8; anything
+     * else is used raw. At most 60 chars, whitespace collapsed. */
+    fun decodeTitle(value: String): String? {
+        val raw = value.trim()
+        if (raw.isEmpty()) return null
+        val decoded = if (raw.startsWith("base64:", ignoreCase = true)) {
+            val payload = raw.substring("base64:".length).trim()
+            runCatching {
+                java.util.Base64.getDecoder().decode(payload).decodeToString()
+            }.recoverCatching {
+                java.util.Base64.getUrlDecoder().decode(payload).decodeToString()
+            }.getOrNull() ?: return null
+        } else if (raw.all { it.code < 256 } && raw.any { it.code >= 128 }) {
+            val bytes = ByteArray(raw.length) { raw[it].code.toByte() }
+            bytes.decodeToString().takeIf { '�' !in it } ?: raw
+        } else {
+            raw
+        }
+        return decoded.trim().replace(Regex("\\s+"), " ").take(MAX_TITLE).takeIf { it.isNotEmpty() }
+    }
+
+    private fun parseInterval(value: String): Int? =
+        value.trim().toDoubleOrNull()?.toInt()?.takeIf { it > 0 }?.coerceAtMost(168)
+
+    private fun httpUrlOrNull(value: String): String? {
+        val v = value.trim()
+        return v.takeIf {
+            (it.startsWith("https://", ignoreCase = true) || it.startsWith("http://", ignoreCase = true)) &&
+                it.length > "https://".length && it.none(Char::isWhitespace)
+        }
+    }
+
+    private const val MAX_TITLE = 60
+}
+
+/**
+ * Per-subscription update scheduling (1.0.9, ZedSecure 3.2.0
+ * `SubscriptionSchedule`, verbatim): a sub's interval never exceeds
+ * the global one, clamped 1..168 h; a sub is due 10 minutes before
+ * its interval elapses, so the periodic worker usually catches it;
+ * the background period is the minimum interval across enabled subs.
+ */
+object SubscriptionSchedule {
+    private const val EARLY_SLACK_MS = 10 * 60 * 1000L
+
+    fun intervalHours(sub: Subscription, globalHours: Int): Int =
+        minOf(sub.updateIntervalHours ?: globalHours, globalHours).coerceIn(1, 168)
+
+    fun isDue(sub: Subscription, globalHours: Int, nowMs: Long): Boolean {
+        if (!sub.autoUpdate || sub.url.isBlank() || sub.isGroup) return false
+        if (sub.lastUpdated <= 0L) return true
+        return nowMs - sub.lastUpdated >= intervalHours(sub, globalHours) * 3_600_000L - EARLY_SLACK_MS
+    }
+
+    fun periodHours(subscriptions: List<Subscription>, globalHours: Int): Int =
+        subscriptions.filter { it.autoUpdate && !it.isGroup }
+            .minOfOrNull { intervalHours(it, globalHours) }
+            ?: globalHours.coerceIn(1, 168)
+}
