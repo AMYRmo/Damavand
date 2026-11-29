@@ -216,6 +216,7 @@ class LiteViewModel(app: Application) : AndroidViewModel(app) {
     val autoConnect = settings.autoConnect
     val batterySaver = settings.batterySaver
     val subAutoUpdate = settings.subAutoUpdate
+    val subUpdateIntervalHours = settings.subUpdateIntervalHours
     // 3.1.0 (PattNG): connection settings.
     val testUrl = settings.testUrl
     val mux = settings.mux
@@ -327,14 +328,14 @@ class LiteViewModel(app: Application) : AndroidViewModel(app) {
         selectedGroupKey.value?.let { return it }
         val id = _selectedId.value
         val profile = _profiles.value.firstOrNull { it.id == id }
-        if (profile != null) return profile.subscriptionUrl
+        if (profile != null) return profile.subscriptionId
         return "__all__"
     }
 
     /** The profiles of one group ("__all__" = every config). */
     fun profilesForGroup(groupKey: String): List<Profile> =
         if (groupKey == "__all__") _profiles.value
-        else _profiles.value.filter { it.subscriptionUrl == groupKey }
+        else _profiles.value.filter { it.subscriptionId == groupKey }
 
     fun setAutoProbeUrl(v: String) = viewModelScope.launch { settings.setAutoProbeUrl(v) }
     fun setAutoCheckSeconds(v: String) = viewModelScope.launch { settings.setAutoCheckSeconds(v) }
@@ -358,6 +359,50 @@ class LiteViewModel(app: Application) : AndroidViewModel(app) {
 
     fun refreshSubscriptions() {
         _subscriptions.value = repo.loadSubscriptions()
+        // 1.0.11 (§7b): every sub-list change re-syncs the background
+        // schedule — the period follows the new minimum interval.
+        // The re-sync is deduped on (auto-update, period, any enabled),
+        // so a plain refresh costs no re-enqueue.
+        resyncSubRefresh(_subscriptions.value)
+    }
+
+    // 1.0.11 (ZedSecure `SubscriptionUpdateScheduler.sync`): the
+    // background period follows the minimum interval across enabled
+    // subscriptions (per-sub intervals included) — `periodHours × 15
+    // min`, floored at WorkManager's 15 min minimum. Re-enqueued only
+    // when (auto-update, period, any-enabled) changes (ZedSecure's
+    // `distinctUntilChangedBy`); no enabled sub (or auto-update off)
+    // cancels the work.
+    private var lastSubSyncKey: Triple<Boolean, Int, Boolean>? = null
+
+    private fun resyncSubRefresh(subs: List<Subscription>? = null) {
+        viewModelScope.launch {
+            runCatching {
+                val autoOn = settings.subAutoUpdateNow()
+                val list = subs ?: withContext(Dispatchers.IO) { repo.loadSubscriptions() }
+                val global = settings.subUpdateIntervalHoursNow().coerceIn(1, 168)
+                val period = SubscriptionSchedule.periodHours(list, global)
+                val anyEnabled = list.any { it.autoUpdate && !it.isGroup }
+                val key = Triple(autoOn, period, anyEnabled)
+                if (key == lastSubSyncKey) return@launch
+                lastSubSyncKey = key
+                if (!autoOn || !anyEnabled) {
+                    cancelSubRefresh()
+                    return@launch
+                }
+                val periodMinutes = maxOf(15, period * 15).toLong()
+                val request = PeriodicWorkRequestBuilder<SubRefreshWorker>(periodMinutes, TimeUnit.MINUTES)
+                    .setConstraints(
+                        Constraints.Builder()
+                            .setRequiredNetworkType(NetworkType.UNMETERED)
+                            .build()
+                    )
+                    .build()
+                WorkManager.getInstance(context).enqueueUniquePeriodicWork(
+                    "lite-sub-refresh", ExistingPeriodicWorkPolicy.REPLACE, request
+                )
+            }
+        }
     }
 
     // ---- routing + per-app + usage (3.1.0, PattNG) ----
@@ -540,6 +585,11 @@ class LiteViewModel(app: Application) : AndroidViewModel(app) {
         data object Idle : SubImportState
         data object Adding : SubImportState
         data object Added : SubImportState
+        // 1.0.11 (§8, ZedSecure sheet semantics): the sub was saved
+        // first and the fetch failed on the network — the empty sub
+        // stays, and the caller reports it as saved-but-unreachable
+        // instead of a plain failure.
+        data class SavedUnreachable(val name: String) : SubImportState
         data class Failed(val resId: Int, val count: Int = 0) : SubImportState
     }
 
@@ -585,6 +635,7 @@ class LiteViewModel(app: Application) : AndroidViewModel(app) {
             }
             val ping = intent.getLongExtra("ping", -1)
             val detail = intent.getStringExtra("detail") ?: ""
+            val wasConnected = _connection.value.state == ConnState.CONNECTED
             // 1.0.1.9 (Portal door timer): broadcasts arrive with each
             // poller tick (1 s while the screen is on), so the elapsed
             // seconds can be derived here — no extra ticker job.
@@ -610,6 +661,18 @@ class LiteViewModel(app: Application) : AndroidViewModel(app) {
                     totalUp = intent.getLongExtra("totalUp", 0),
                     elapsedSeconds = elapsedSeconds,
                 )
+            }
+            // 1.0.11 (§7d): 8 s after a NEW connection session, run
+            // the due-check (ZedSecure AppContainer) — a fresh tunnel
+            // is the moment a stale subscription is most worth
+            // refreshing. Broadcasts tick every second while
+            // connected, so only the DISCONNECTED→CONNECTED edge fires.
+            if (state == ConnState.CONNECTED && !wasConnected) {
+                subAfterConnectJob?.cancel()
+                subAfterConnectJob = viewModelScope.launch {
+                    delay(8_000)
+                    runDueSubscriptions()
+                }
             }
             if (state == ConnState.CONNECTED && ping > 0) {
                 val best = _bestSessionPing.value
@@ -641,7 +704,12 @@ class LiteViewModel(app: Application) : AndroidViewModel(app) {
             }
         }
         viewModelScope.launch {
-            runCatching { _selectedId.value = settings.selectedProfileIdNow() }
+            runCatching {
+                _selectedId.value = settings.selectedProfileIdNow()
+                // 1.0.11: migrate a stored Auto-Select selection from
+                // the URL form to the id form (see migrateSelectedAutoId).
+                migrateSelectedAutoId()
+            }
         }
         // 1.0.7 (D-1): keep the root-mode cache warm (see isRootModeNow).
         viewModelScope.launch {
@@ -659,12 +727,15 @@ class LiteViewModel(app: Application) : AndroidViewModel(app) {
             runCatching { refreshPerApp() }
             runCatching { refreshUsage() }
             runCatching { geo.refreshState() }
+            // 1.0.11 (§7c): a background worker refresh may have landed
+            // while the app was dead — run its deferred auto-actions now
+            // that the lists are loaded.
+            runCatching { runPendingSubActionsIfAny() }
         }
-        viewModelScope.launch {
-            runCatching {
-                if (settings.subAutoUpdateNow()) scheduleSubRefresh()
-            }
-        }
+        resyncSubRefresh()
+        // 1.0.11 (§7d): the in-process due-check loop (ZedSecure
+        // AppContainer) — first 20 s after launch, then every 15 min.
+        startSubDueLoop()
         // 1.0.3: the built-in "Psiphon" group is removed — delete
         // its subscription and profiles once, on IO so the launch
         // never waits on disk; the lists refresh after it, so an
@@ -697,6 +768,27 @@ class LiteViewModel(app: Application) : AndroidViewModel(app) {
     fun selectProfile(id: String) {
         _selectedId.value = id
         viewModelScope.launch { settings.setSelectedProfileId(id) }
+    }
+
+    /**
+     * 1.0.11 (ZedSecure, id linkage): one-time migration of a stored
+     * Auto-Select selection from the URL form (`auto:sub:<URL>`) to
+     * the id form (`auto:sub:<id>`). A key that already is a known
+     * subscription id, or that matches no subscription at all, is
+     * left alone; a restored old backup self-heals on the next
+     * launch because this runs every launch.
+     */
+    private suspend fun migrateSelectedAutoId() {
+        val stored = _selectedId.value ?: return
+        if (!AutoSelectIds.isAuto(stored)) return
+        if (stored == AutoSelectIds.ALL || stored == AutoSelectIds.MANUAL) return
+        val key = AutoSelectIds.groupKeyOf(stored)
+        val subs = withContext(Dispatchers.IO) { repo.loadSubscriptions() }
+        if (subs.any { it.id == key }) return
+        val resolved = subs.firstOrNull { it.url == key }?.id ?: return
+        val migrated = AutoSelectIds.ofGroup(resolved)
+        settings.setSelectedProfileId(migrated)
+        _selectedId.value = migrated
     }
 
     fun selectChain(id: String) {
@@ -934,7 +1026,8 @@ class LiteViewModel(app: Application) : AndroidViewModel(app) {
     fun groupLabel(groupKey: String): String = when (groupKey) {
         "__all__" -> strings.getString(R.string.servers_group_all)
         "" -> strings.getString(R.string.servers_group_manual)
-        else -> _subscriptions.value.firstOrNull { it.url == groupKey }?.displayName
+        else -> _subscriptions.value.firstOrNull { it.id == groupKey }?.displayName
+            ?: _subscriptions.value.firstOrNull { it.url == groupKey }?.displayName
             ?: groupKey.substringAfter("://").substringBefore("/")
     }
 
@@ -1452,11 +1545,24 @@ class LiteViewModel(app: Application) : AndroidViewModel(app) {
         _subImport.value = SubImportState.Adding
         viewModelScope.launch(Dispatchers.IO) {
             val result = repo.addSubscription(url, name)
+            // 1.0.11 (§8): save-first — a NetworkError may mean the
+            // sub was saved and the fetch failed. The list on disk
+            // decides which it is; read it here, on IO, not on Main.
+            val savedUnreachableName =
+                if (result is ProfileRepository.FetchResult.NetworkError) {
+                    repo.loadSubscriptions()
+                        .firstOrNull { it.url == url.trim() }
+                        ?.let { it.name.ifBlank { it.displayName } }
+                } else null
             withContext(Dispatchers.Main) {
                 _subImport.value = when (result) {
                     is ProfileRepository.FetchResult.Ok -> SubImportState.Added
                     ProfileRepository.FetchResult.NetworkError ->
-                        SubImportState.Failed(R.string.sub_import_failed_network)
+                        if (savedUnreachableName != null) {
+                            SubImportState.SavedUnreachable(savedUnreachableName)
+                        } else {
+                            SubImportState.Failed(R.string.sub_import_failed_network)
+                        }
                     is ProfileRepository.FetchResult.HttpError ->
                         SubImportState.Failed(R.string.sub_import_failed_http, result.status)
                     is ProfileRepository.FetchResult.NoUsableLinks ->
@@ -1471,7 +1577,9 @@ class LiteViewModel(app: Application) : AndroidViewModel(app) {
                     ProfileRepository.FetchResult.SingleLinkInvalid ->
                         SubImportState.Failed(R.string.sub_import_failed_single)
                 }
-                if (result is ProfileRepository.FetchResult.Ok) {
+                if (result is ProfileRepository.FetchResult.Ok ||
+                    _subImport.value is SubImportState.SavedUnreachable
+                ) {
                     refreshProfiles()
                     refreshSubscriptions()
                 }
@@ -1727,7 +1835,13 @@ class LiteViewModel(app: Application) : AndroidViewModel(app) {
             withContext(Dispatchers.Main) {
                 refreshProfiles()
                 refreshSubscriptions()
-                runSubscriptionAutoActions()
+                // 1.0.11 (§12): auto-actions run only when at least
+                // one subscription refreshed successfully — an
+                // all-failed update-all must not auto-test, auto-sort
+                // or auto-remove anything.
+                if (result.perSub.values.any { it is ProfileRepository.FetchResult.Ok }) {
+                    runSubscriptionAutoActions()
+                }
             }
             // 1.0.9 (ZedSecure `subs_updated`): a manual update-all
             // reports how many servers it brought in — and says so
@@ -1770,19 +1884,32 @@ class LiteViewModel(app: Application) : AndroidViewModel(app) {
     }
 
     fun updateSubscription(id: String) {
+        // 1.0.11 (§12, ZedSecure single-flight): a second tap while
+        // this sub is already refreshing is ignored — the spinner
+        // already shows. The set update is atomic, so two racing
+        // taps cannot both pass the guard.
+        var alreadyRunning = false
+        _updatingSubs.update { cur ->
+            if (id in cur) {
+                alreadyRunning = true
+                cur
+            } else cur + id
+        }
+        if (alreadyRunning) return
         viewModelScope.launch(Dispatchers.IO) {
-            _updatingSubs.update { it + id }
+            var result: ProfileRepository.FetchResult? = null
             try {
-                val result = repo.refreshOne(id)
+                result = repo.refreshOne(id)
                 recordSubResult(id, result)
-                // 1.0.9 (ZedSecure): a manual refresh reports the
-                // stored count — except for groups, which have no
-                // servers to fetch and no count to report.
+                // 1.0.11 (§12, ZedSecure): a manual refresh reports
+                // the stored count with `servers_imported` — except
+                // for groups, which have no servers to fetch and no
+                // count to report.
                 if (result is ProfileRepository.FetchResult.Ok) {
                     val sub = _subscriptions.value.firstOrNull { it.id == id }
                     if (sub?.isGroup != true) {
                         AppNotificationManager.show(
-                            context.getString(R.string.subs_updated, result.profiles.size)
+                            context.getString(R.string.servers_imported, result.profiles.size)
                         )
                     }
                 }
@@ -1792,7 +1919,12 @@ class LiteViewModel(app: Application) : AndroidViewModel(app) {
             withContext(Dispatchers.Main) {
                 refreshProfiles()
                 refreshSubscriptions()
-                runSubscriptionAutoActions()
+                // 1.0.11 (§12): auto-actions run only after a
+                // successful refresh — a failed one must not
+                // auto-test, auto-sort or auto-remove anything.
+                if (result is ProfileRepository.FetchResult.Ok) {
+                    runSubscriptionAutoActions()
+                }
             }
         }
     }
@@ -1827,6 +1959,63 @@ class LiteViewModel(app: Application) : AndroidViewModel(app) {
                 if (autoRemove) deleteInvalidProfiles()
             }
         }
+    }
+
+    // ---- in-process due-checks (1.0.11, ZedSecure AppContainer) ----
+
+    private var subDueLoopJob: Job? = null
+    private var subAfterConnectJob: Job? = null
+
+    /** The 15-minute in-process loop — first tick 20 s after launch. */
+    private fun startSubDueLoop() {
+        subDueLoopJob?.cancel()
+        subDueLoopJob = viewModelScope.launch {
+            delay(20_000)
+            while (isActive) {
+                runDueSubscriptions()
+                delay(15 * 60_000)
+            }
+        }
+    }
+
+    /**
+     * Due-only refresh + post-update actions (ZedSecure
+     * `SubscriptionAutoUpdate.runDue`): refreshes only the
+     * subscriptions whose interval has elapsed, then runs the
+     * auto-test/sort/remove only when the refresh actually updated
+     * something. Shared by the in-process loop and the 8-seconds-
+     * after-connect trigger.
+     */
+    private suspend fun runDueSubscriptions() {
+        runCatching {
+            if (!settings.subAutoUpdateNow()) return
+            // A background worker refresh may have landed while the
+            // app was alive — run its deferred auto-actions first.
+            runPendingSubActionsIfAny()
+            val interval = settings.subUpdateIntervalHoursNow()
+            val result = withContext(Dispatchers.IO) {
+                repo.refreshAllDetailed(onlyDue = true, globalHours = interval)
+            }
+            result.perSub.forEach { (id, fetch) -> recordSubResult(id, fetch) }
+            withContext(Dispatchers.Main) {
+                refreshProfiles()
+                refreshSubscriptions()
+            }
+            if (result.added > 0) runSubscriptionAutoActions()
+        }
+    }
+
+    /**
+     * 1.0.11 (§7c): the worker cannot run the auto-test itself (it
+     * has no ViewModel), so a background refresh that added servers
+     * leaves a flag — the next app-alive moment clears it and runs
+     * the post-update actions. The flag lives in SettingsStore so
+     * the worker (a plain Context) can set it.
+     */
+    private suspend fun runPendingSubActionsIfAny() {
+        if (!settings.subActionsPendingNow()) return
+        settings.setSubActionsPending(false)
+        runSubscriptionAutoActions()
     }
 
     fun renameSubscription(id: String, name: String) {
@@ -1883,9 +2072,9 @@ class LiteViewModel(app: Application) : AndroidViewModel(app) {
     }
 
     /** Move profiles into a group (or back to Manual with ""). */
-    fun moveToGroup(profileIds: Set<String>, groupUrl: String) {
+    fun moveToGroup(profileIds: Set<String>, groupId: String) {
         viewModelScope.launch(Dispatchers.IO) {
-            repo.moveToGroup(profileIds, groupUrl)
+            repo.moveToGroup(profileIds, groupId)
             withContext(Dispatchers.Main) { refreshProfiles() }
         }
     }
@@ -1893,12 +2082,11 @@ class LiteViewModel(app: Application) : AndroidViewModel(app) {
     /** Delete a subscription and every profile that came from it. */
     fun deleteSubscription(id: String) {
         val sub = _subscriptions.value.firstOrNull { it.id == id } ?: return
-        val url = sub.url
         val isActive = _connection.value.state == ConnState.CONNECTED ||
             _connection.value.state == ConnState.CONNECTING
         val selected = _selectedId.value
         val selectedIsGone = selected != null &&
-            _profiles.value.firstOrNull { it.id == selected }?.subscriptionUrl == url
+            _profiles.value.firstOrNull { it.id == selected }?.subscriptionId == sub.id
         viewModelScope.launch {
             // 1.0.7 (U-8): same wait as the profile deletes — the
             // tunnel must be down before its subscription goes.
@@ -1945,9 +2133,9 @@ class LiteViewModel(app: Application) : AndroidViewModel(app) {
         }
     }
 
-    fun moveProfile(id: String, subscriptionUrl: String) {
+    fun moveProfile(id: String, subscriptionId: String) {
         viewModelScope.launch(Dispatchers.IO) {
-            repo.moveProfile(id, subscriptionUrl)
+            repo.moveProfile(id, subscriptionId)
             withContext(Dispatchers.Main) { refreshProfiles() }
         }
     }
@@ -2290,7 +2478,7 @@ class LiteViewModel(app: Application) : AndroidViewModel(app) {
     fun setSubAutoUpdate(v: Boolean) {
         viewModelScope.launch {
             settings.setSubAutoUpdate(v)
-            if (v) scheduleSubRefresh() else cancelSubRefresh()
+            resyncSubRefresh()
         }
     }
 
@@ -2384,35 +2572,12 @@ class LiteViewModel(app: Application) : AndroidViewModel(app) {
     fun setHevLogLevel(v: String) = viewModelScope.launch { settings.setHevLogLevel(v) }
     fun setHevRwTimeout(v: String) = viewModelScope.launch { settings.setHevRwTimeout(v) }
 
-    private suspend fun scheduleSubRefresh() {
-        // WorkManager.getInstance() throws if the startup initializer did
-        // not run; never let that kill the launch.
-        // 1.0.9 (ZedSecure `SubscriptionUpdateScheduler`): the period
-        // follows the global update interval (default 12 h) and is
-        // re-enqueued (REPLACE) when the setting changes; the worker
-        // itself refreshes only the subscriptions that are due.
-        runCatching {
-            val hours = runCatching { settings.subUpdateIntervalHoursNow() }.getOrDefault(12)
-                .coerceIn(1, 168).toLong()
-            val request = PeriodicWorkRequestBuilder<SubRefreshWorker>(hours, TimeUnit.HOURS)
-                .setConstraints(
-                    Constraints.Builder()
-                        .setRequiredNetworkType(NetworkType.UNMETERED)
-                        .build()
-                )
-                .build()
-            WorkManager.getInstance(context).enqueueUniquePeriodicWork(
-                "lite-sub-refresh", ExistingPeriodicWorkPolicy.REPLACE, request
-            )
-        }
-    }
-
     /** Change the global subscription update interval (1.0.9) and
      * re-schedule the background refresh to match. */
     fun setSubUpdateIntervalHours(v: Int) {
         viewModelScope.launch {
             settings.setSubUpdateIntervalHours(v)
-            scheduleSubRefresh()
+            resyncSubRefresh()
         }
     }
 
