@@ -5,7 +5,6 @@ import android.content.Intent
 import android.net.VpnService
 import android.os.Build
 import android.os.Bundle
-import kotlinx.coroutines.runBlocking
 import java.util.Locale
 import androidx.activity.ComponentActivity
 import androidx.activity.compose.BackHandler
@@ -76,25 +75,21 @@ class MainActivity : ComponentActivity() {
 
     // 3.2.0: apply the stored app language (auto/fa/en) before any
     // resource is loaded, so the right strings + layout direction win.
+    // 1.0.7 (D-1): no runBlocking here any more — the values come
+    // from LiteApp's process-start cache (one read, in onCreate).
+    // attachBaseContext runs on every activity creation, including
+    // rotations, so three DataStore reads here were three blocks per
+    // creation. Defaults apply if the cache is not loaded yet.
     override fun attachBaseContext(newBase: Context) {
-        val stored = try {
-            runBlocking { SettingsStore(newBase).languageNow() }
-        } catch (_: Exception) {
-            "auto"
-        }
+        val stored = LiteApp.startupLanguage
         // 3.2.5: apply the stored theme (system/dark/light) before any
         // frame, so a light theme never flashes dark on cold start.
-        try {
-            val themeMode = runBlocking { SettingsStore(newBase).themeModeNow() }
-            LiteColors.applyDark(resolveDark(themeMode, isSystemDark(newBase)))
-            // 3.2.9: dynamic color flag (the palette itself resolves
-            // once Compose runs — until then the fixed tokens apply).
-            val dynamicColor = runBlocking { SettingsStore(newBase).dynamicColorNow() }
-            LiteColors.applyDynamic(
-                dynamicColor && Build.VERSION.SDK_INT >= Build.VERSION_CODES.S
-            )
-        } catch (_: Exception) {
-        }
+        LiteColors.applyDark(resolveDark(LiteApp.startupThemeMode, isSystemDark(newBase)))
+        // 3.2.9: dynamic color flag (the palette itself resolves
+        // once Compose runs — until then the fixed tokens apply).
+        LiteColors.applyDynamic(
+            LiteApp.startupDynamicColor && Build.VERSION.SDK_INT >= Build.VERSION_CODES.S
+        )
         super.attachBaseContext(
             LocaleHelper.wrap(newBase, LocaleHelper.resolveLanguage(stored))
         )
@@ -394,10 +389,21 @@ private fun LiteRoot(
 
     // Scroll states hoisted here so each tab keeps its position while
     // only the visible tab is composed (see class doc).
-    val homeScroll = rememberScrollState()
-    val serversList = rememberLazyListState()
-    val statsScroll = rememberScrollState()
-    val settingsScroll = rememberScrollState()
+    // 1.0.7 (U-16): plain remember lost them on rotation — the
+    // comment promised per-tab positions, but a rotate reset every
+    // tab to the top. Saveable now.
+    val homeScroll = rememberSaveable(saver = androidx.compose.foundation.ScrollState.Saver) {
+        androidx.compose.foundation.ScrollState(0)
+    }
+    val serversList = rememberSaveable(saver = androidx.compose.foundation.lazy.LazyListState.Saver) {
+        androidx.compose.foundation.lazy.LazyListState()
+    }
+    val statsScroll = rememberSaveable(saver = androidx.compose.foundation.ScrollState.Saver) {
+        androidx.compose.foundation.ScrollState(0)
+    }
+    val settingsScroll = rememberSaveable(saver = androidx.compose.foundation.ScrollState.Saver) {
+        androidx.compose.foundation.ScrollState(0)
+    }
 
     // The chart only samples while the Stats tab is visible and connected.
     // (LaunchedEffect, not a call during composition.)
