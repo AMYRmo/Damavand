@@ -353,6 +353,24 @@
     <string name="manual_finalmask_hint">JSON دستی finalMask — جای همه ماسک‌های خودکار (fragment، هدر KCP، salamander) را می‌گیرد؛ خالی یعنی ماسک‌های خودکار.</string>
     <string name="manual_preshared_key">کلید پیش‌اشتراکی</string>
     <string name="manual_reserved">Reserved</string>
+    <!-- 1.0.6 (PattNG P76) -->
+    <string name="manual_curve_preferences">ترجیح Curve ها</string>
+    <string name="manual_enable_session_resumption">ادامه نشست TLS</string>
+    <string name="manual_tcp_user_timeout">مهلت TCP (میلی‌ثانیه)</string>
+    <string name="manual_obfs_type">نوع Obfs</string>
+    <string name="manual_min_packet_size">حداقل اندازه بسته</string>
+    <string name="manual_max_packet_size">حداکثر اندازه بسته</string>
+    <string name="manual_fetch_pin">گرفتن Pin گواهی</string>
+    <string name="manual_fetch_pin_ok">Pin گواهی گرفته شد</string>
+    <string name="manual_fetch_pin_fail">گرفتن Pin گواهی ناموفق بود</string>
+    <string name="manual_fetch_pin_fetching">در حال گرفتن Pin…</string>
+    <string name="manual_warp_private_key">کلید خصوصی WARP</string>
+    <string name="manual_warp_public_key">کلید عمومی WARP</string>
+    <string name="manual_remote_dns">DNS راه‌دور</string>
+    <string name="manual_request_headers">هدرهای درخواست (JSON)</string>
+    <string name="manual_outbound_json">Outbound (JSON)</string>
+    <string name="manual_outbound_json_hint">یک outbound به‌تنهایی — مثل کانفیگ کامل نیست، فقط یک outbound است؛ برچسب «proxy» موقع ذخیره اضافه می‌شود.</string>
+    <string name="manual_section_masque_warp">WARP</string>
     <string name="manual_json">کانفیگ Xray (JSON کامل)</string>
     <string name="manual_json_hint">کانفیگ کامل Xray — باید یک outbound با برچسب «proxy» و یک inbound socks روی پورت SOCKS تنظیمات داشته باشد.</string>
     <string name="manual_invalid">فیلدهای لازم را کامل کنید</string>
@@ -502,6 +520,13 @@
     <string name="routing_empty">قانونی نیست — با دکمه زیر اضافه کن</string>
     <string name="routing_delete_title">حذف قانون</string>
     <string name="routing_delete_body">قانون «%1$s» حذف شود؟</string>
+    <string name="routing_ruleset_import">ایمپورت ruleset از URL</string>
+    <string name="routing_ruleset_url_hint">آدرس ruleset (JSON)</string>
+    <string name="routing_ruleset_imported">%1$d قانون اضافه شد</string>
+    <string name="routing_ruleset_imported_targets">%1$d قانون اضافه شد؛ %2$d قانون هدف سرور مشخص داشتند و از تونل می‌روند</string>
+    <string name="routing_ruleset_failed">ایمپورت ruleset ناموفق بود — آدرس یا اینترنت را بررسی کن</string>
+    <string name="routing_ruleset_empty">در این ruleset قانون قابل‌استفاده‌ای نبود</string>
+    <string name="routing_rule_locked">قفل‌شده</string>
 
     <!-- 3.1.0 — PattNG: per-app proxy -->
     <string name="perapp_title">پروکسی برای برنامه‌ها</string>
@@ -731,6 +756,12 @@
     <string name="routing_preset_ads">تبلیغات</string>
     <string name="profile_copy_suffix"> (کپی)</string>
     <string name="chain_default_name">زنجیرهٔ %1$d</string>
+    <string name="chain_edit_members">ویرایش اعضا</string>
+    <string name="chain_add_search">جستجو برای افزودن سرور…</string>
+    <string name="chain_add_empty">سروری برای افزودن نیست</string>
+    <string name="chain_move_up">بالا</string>
+    <string name="chain_move_down">پایین</string>
+    <string name="chain_done">تمام</string>
 
     <!-- 3.2.5 — day & night theme -->
     <string name="theme_title">تم شب و روز</string>
