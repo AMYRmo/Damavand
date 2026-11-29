@@ -2,6 +2,7 @@ package com.amyrmo.damavand.lite.aether
 
 import android.content.Context
 import android.util.Base64
+import com.amyrmo.damavand.lite.AppLog
 import java.io.ByteArrayInputStream
 import java.io.File
 import java.io.IOException
@@ -34,6 +35,7 @@ import org.json.JSONObject
  *   free text. The pure region readers are kept.
  */
 object PsiphonServerList {
+    private const val TAG = "PsiphonServerList"
 
     /** Psiphon's public key for its server list, the one its client checks downloads with; the core carries the same key. */
     internal const val SIGNING_KEY =
