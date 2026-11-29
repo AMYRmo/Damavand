@@ -2,27 +2,18 @@ package com.amyrmo.damavand.lite.ui.screens
 
 import android.util.Base64
 import android.widget.Toast
-import androidx.compose.foundation.background
-import androidx.compose.foundation.border
-import androidx.compose.foundation.clickable
 import androidx.compose.foundation.horizontalScroll
+import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.foundation.layout.Arrangement
-import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.Column
-import androidx.compose.foundation.layout.ColumnScope
 import androidx.compose.foundation.layout.Row
 import androidx.compose.foundation.layout.Spacer
 import androidx.compose.foundation.layout.fillMaxWidth
 import androidx.compose.foundation.layout.height
 import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.rememberScrollState
-import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.foundation.verticalScroll
 import androidx.compose.material3.AlertDialog
-import androidx.compose.material3.OutlinedTextField
-import androidx.compose.material3.OutlinedTextFieldDefaults
-import androidx.compose.material3.Switch
-import androidx.compose.material3.SwitchDefaults
 import androidx.compose.material3.Text
 import androidx.compose.material3.TextButton
 import androidx.compose.runtime.Composable
@@ -31,21 +22,25 @@ import androidx.compose.runtime.mutableStateMapOf
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
 import androidx.compose.runtime.setValue
-import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
-import androidx.compose.ui.draw.clip
-import androidx.compose.ui.graphics.graphicsLayer
 import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.res.stringResource
-import androidx.compose.ui.text.TextStyle
-import androidx.compose.ui.text.style.TextDirection
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
 import com.amyrmo.damavand.lite.Profile
 import com.amyrmo.damavand.lite.R
 import com.amyrmo.damavand.lite.XrayConfig
 import com.amyrmo.damavand.lite.ui.LiteViewModel
-import com.amyrmo.damavand.lite.ui.components.ChevronDownIcon
+import com.amyrmo.damavand.lite.ui.screens.editors.EditorCtx
+import com.amyrmo.damavand.lite.ui.screens.editors.Hysteria2Editor
+import com.amyrmo.damavand.lite.ui.screens.editors.ManualChip
+import com.amyrmo.damavand.lite.ui.screens.editors.ManualField
+import com.amyrmo.damavand.lite.ui.screens.editors.SocksHttpEditor
+import com.amyrmo.damavand.lite.ui.screens.editors.SsEditor
+import com.amyrmo.damavand.lite.ui.screens.editors.TrojanEditor
+import com.amyrmo.damavand.lite.ui.screens.editors.VlessEditor
+import com.amyrmo.damavand.lite.ui.screens.editors.VmessEditor
+import com.amyrmo.damavand.lite.ui.screens.editors.WgEditor
 import com.amyrmo.damavand.lite.ui.theme.LiteColors
 import com.amyrmo.damavand.lite.ui.theme.Vazirmatn
 import org.json.JSONObject
@@ -70,6 +65,11 @@ import java.net.URLEncoder
  * fields (name, address, port, identity) stay visible, and transport,
  * security, ECH/pinning and advanced fields hide behind a section that
  * opens by itself when it already holds a non-default value.
+ *
+ * 1.0.5: the per-protocol sections moved to one editor file per
+ * protocol (ui/screens/editors/*, like PattNG's ui/server/*) —
+ * this file keeps the shell, the link codec (fieldsFromParsed /
+ * buildManualLink) and the shared section state.
  */
 @Composable
 fun ManualConfigDialog(vm: LiteViewModel, onDismiss: () -> Unit) {
@@ -147,6 +147,15 @@ private fun fieldsFromParsed(p: XrayConfig.Parsed, name: String): Map<String, St
             f["pcs"] = p.pinnedCA256
             f["spx"] = p.spiderX
             f["pqv"] = p.mldsa65Verify
+            // 1.0.5 (PattNG KCP + finalMask): header type, KCP
+            // tuning, the profile's finalMask JSON.
+            f["headerType"] = p.headerType
+            f["kcpSeed"] = p.kcpSeed
+            f["kcpMtu"] = p.kcpMtu
+            f["kcpTti"] = p.kcpTti
+            f["finalmask"] = p.finalMaskJson
+            if (p.proto == "vless") f["encryption"] = p.encryption
+            else f["vmessSecurity"] = p.vmessSecurity
         }
         "trojan" -> {
             f["password"] = p.id
@@ -164,10 +173,12 @@ private fun fieldsFromParsed(p: XrayConfig.Parsed, name: String): Map<String, St
             f["pcs"] = p.pinnedCA256
             f["spx"] = p.spiderX
             f["pqv"] = p.mldsa65Verify
+            f["finalmask"] = p.finalMaskJson
         }
         "ss" -> {
             f["method"] = p.id.substringBefore(":")
             f["password"] = p.id.substringAfter(":", "")
+            f["finalmask"] = p.finalMaskJson
         }
         "socks", "http" -> {
             f["username"] = p.id.substringBefore(":")
@@ -185,6 +196,7 @@ private fun fieldsFromParsed(p: XrayConfig.Parsed, name: String): Map<String, St
             f["echOutbound"] = p.echOutbound
             f["vcn"] = p.verifyPeerCertByName
             f["pcs"] = p.pinnedCA256
+            f["finalmask"] = p.finalMaskJson
         }
         "wg" -> {
             f["privateKey"] = p.id
@@ -192,6 +204,11 @@ private fun fieldsFromParsed(p: XrayConfig.Parsed, name: String): Map<String, St
             f["allowedIps"] = p.wgAllowedIps
             f["localAddress"] = p.wgAddress
             f["mtu"] = p.wgMtu
+            // 1.0.5: pre-shared key + reserved — the parser and the
+            // outbound already honoured them, but the editor had no
+            // field for either, so an edit dropped them.
+            f["preSharedKey"] = p.wgPresharedKey
+            f["reserved"] = p.wgReserved
         }
     }
     return f
@@ -224,7 +241,10 @@ private fun ManualConfigEditor(
         mutableStateOf(
             (f("security").isNotBlank() && f("security") != "tls") ||
                 (f("net").isNotBlank() && f("net") != "tcp") ||
-                f("sni").isNotBlank() || f("path").isNotBlank() || f("host").isNotBlank()
+                f("sni").isNotBlank() || f("path").isNotBlank() || f("host").isNotBlank() ||
+                f("flow").isNotBlank() || f("encryption").isNotBlank() ||
+                (f("headerType").isNotBlank() && f("headerType") != "none") ||
+                f("kcpSeed").isNotBlank() || f("kcpMtu").isNotBlank() || f("kcpTti").isNotBlank()
         )
     }
     var showSecurity by remember {
@@ -243,9 +263,28 @@ private fun ManualConfigEditor(
     }
     var showAdvanced by remember {
         mutableStateOf(
-            f("allowedIps").isNotBlank() || f("localAddress").isNotBlank() || f("mtu").isNotBlank()
+            f("allowedIps").isNotBlank() || f("localAddress").isNotBlank() || f("mtu").isNotBlank() ||
+                f("preSharedKey").isNotBlank() || f("reserved").isNotBlank()
         )
     }
+    // 1.0.5 (PattNG finalMask): the finalMask section opens by
+    // itself when the profile already carries one.
+    var showFinalMask by remember { mutableStateOf(f("finalmask").isNotBlank()) }
+
+    val ctx = EditorCtx(
+        f = ::f,
+        setF = ::setF,
+        showTransport = showTransport,
+        onShowTransport = { showTransport = it },
+        showSecurity = showSecurity,
+        onShowSecurity = { showSecurity = it },
+        showEch = showEch,
+        onShowEch = { showEch = it },
+        showAdvanced = showAdvanced,
+        onShowAdvanced = { showAdvanced = it },
+        showFinalMask = showFinalMask,
+        onShowFinalMask = { showFinalMask = it },
+    )
 
     AlertDialog(
         onDismissRequest = { if (!saving) onDismiss() },
@@ -324,212 +363,17 @@ private fun ManualConfigEditor(
                         value = f("port"),
                         onValueChange = { setF("port", it) }
                     )
+                    // 1.0.5: one editor per protocol (PattNG's
+                    // ui/server/*) — the sections live in
+                    // ui/screens/editors/*.
                     when (proto) {
-                        "vless", "vmess" -> {
-                            ManualField(
-                                labelRes = R.string.manual_uuid,
-                                value = f("uuid"),
-                                onValueChange = { setF("uuid", it) }
-                            )
-                            ManualSection(
-                                titleRes = R.string.manual_section_transport,
-                                expanded = showTransport,
-                                onExpandedChange = { showTransport = it },
-                            ) {
-                                ManualChipRow(
-                                    labelRes = R.string.manual_security,
-                                    options = listOf("none", "tls", "reality"),
-                                    selected = f("security").ifEmpty { "tls" },
-                                    onSelect = { setF("security", it) }
-                                )
-                                ManualChipRow(
-                                    labelRes = R.string.manual_network,
-                                    options = listOf("tcp", "ws", "grpc", "xhttp"),
-                                    selected = f("net").ifEmpty { "tcp" },
-                                    onSelect = { setF("net", it) }
-                                )
-                                ManualField(
-                                    labelRes = R.string.manual_sni,
-                                    value = f("sni"),
-                                    onValueChange = { setF("sni", it) }
-                                )
-                                ManualField(
-                                    labelRes = R.string.manual_path,
-                                    value = f("path"),
-                                    onValueChange = { setF("path", it) }
-                                )
-                                ManualField(
-                                    labelRes = R.string.manual_host,
-                                    value = f("host"),
-                                    onValueChange = { setF("host", it) }
-                                )
-                            }
-                            // 3.2.7 (PattNG stream security): fingerprint,
-                            // allow-insecure, ALPN, cipher suites, and
-                            // Reality's public key + short id. Hidden when
-                            // the security is "none" — TlsFields renders
-                            // nothing then either.
-                            if (f("security").ifEmpty { "tls" } != "none") {
-                                ManualSection(
-                                    titleRes = R.string.manual_section_security,
-                                    expanded = showSecurity,
-                                    onExpandedChange = { showSecurity = it },
-                                ) {
-                                    TlsFields(
-                                        security = f("security").ifEmpty { "tls" },
-                                        f = ::f,
-                                        setF = ::setF
-                                    )
-                                }
-                            }
-                        }
-                        "trojan" -> {
-                            ManualField(
-                                labelRes = R.string.manual_password,
-                                value = f("password"),
-                                onValueChange = { setF("password", it) }
-                            )
-                            ManualSection(
-                                titleRes = R.string.manual_section_transport,
-                                expanded = showTransport,
-                                onExpandedChange = { showTransport = it },
-                            ) {
-                                ManualChipRow(
-                                    labelRes = R.string.manual_security,
-                                    options = listOf("tls", "reality"),
-                                    selected = f("security").ifEmpty { "tls" },
-                                    onSelect = { setF("security", it) }
-                                )
-                                ManualField(
-                                    labelRes = R.string.manual_sni,
-                                    value = f("sni"),
-                                    onValueChange = { setF("sni", it) }
-                                )
-                            }
-                            // 3.2.7 (PattNG stream security).
-                            ManualSection(
-                                titleRes = R.string.manual_section_security,
-                                expanded = showSecurity,
-                                onExpandedChange = { showSecurity = it },
-                            ) {
-                                TlsFields(
-                                    security = f("security").ifEmpty { "tls" },
-                                    f = ::f,
-                                    setF = ::setF
-                                )
-                            }
-                        }
-                        "ss" -> {
-                            ManualField(
-                                labelRes = R.string.manual_password,
-                                value = f("password"),
-                                onValueChange = { setF("password", it) }
-                            )
-                            ManualField(
-                                labelRes = R.string.manual_method,
-                                value = f("method").ifEmpty { "aes-256-gcm" },
-                                onValueChange = { setF("method", it) }
-                            )
-                        }
-                        "socks", "http" -> {
-                            ManualField(
-                                labelRes = R.string.manual_username,
-                                value = f("username"),
-                                onValueChange = { setF("username", it) }
-                            )
-                            ManualField(
-                                labelRes = R.string.manual_password,
-                                value = f("password"),
-                                onValueChange = { setF("password", it) }
-                            )
-                        }
-                        "hysteria2" -> {
-                            ManualField(
-                                labelRes = R.string.manual_password,
-                                value = f("password"),
-                                onValueChange = { setF("password", it) }
-                            )
-                            ManualField(
-                                labelRes = R.string.manual_sni,
-                                value = f("sni"),
-                                onValueChange = { setF("sni", it) }
-                            )
-                            ManualChipRow(
-                                labelRes = R.string.manual_insecure,
-                                options = listOf("0", "1"),
-                                selected = f("insecure").ifEmpty { "0" },
-                                onSelect = { setF("insecure", it) }
-                            )
-                            // 1.0.2: salamander obfs password (PattNG
-                            // Hysteria2Fmt writes obfs=salamander +
-                            // obfs-password when it is set).
-                            ManualField(
-                                labelRes = R.string.manual_obfs_password,
-                                value = f("obfsPassword"),
-                                onValueChange = { setF("obfsPassword", it) }
-                            )
-                            // 3.2.9 (PattNG): ECH + pinning ride on
-                            // Hysteria2 too (its blank security is TLS).
-                            ManualSection(
-                                titleRes = R.string.manual_section_ech,
-                                expanded = showEch,
-                                onExpandedChange = { showEch = it },
-                            ) {
-                                ManualField(
-                                    labelRes = R.string.manual_ech,
-                                    value = f("ech"),
-                                    onValueChange = { setF("ech", it) }
-                                )
-                                ManualField(
-                                    labelRes = R.string.manual_ech_outbound,
-                                    value = f("echOutbound"),
-                                    onValueChange = { setF("echOutbound", it) }
-                                )
-                                ManualField(
-                                    labelRes = R.string.manual_vcn,
-                                    value = f("vcn"),
-                                    onValueChange = { setF("vcn", it) }
-                                )
-                                ManualField(
-                                    labelRes = R.string.manual_pcs,
-                                    value = f("pcs"),
-                                    onValueChange = { setF("pcs", it) }
-                                )
-                            }
-                        }
-                        "wg" -> {
-                            ManualField(
-                                labelRes = R.string.manual_private_key,
-                                value = f("privateKey"),
-                                onValueChange = { setF("privateKey", it) }
-                            )
-                            ManualField(
-                                labelRes = R.string.manual_public_key,
-                                value = f("publicKey"),
-                                onValueChange = { setF("publicKey", it) }
-                            )
-                            ManualSection(
-                                titleRes = R.string.manual_section_advanced,
-                                expanded = showAdvanced,
-                                onExpandedChange = { showAdvanced = it },
-                            ) {
-                                ManualField(
-                                    labelRes = R.string.manual_allowed_ips,
-                                    value = f("allowedIps").ifEmpty { "0.0.0.0/0,::/0" },
-                                    onValueChange = { setF("allowedIps", it) }
-                                )
-                                ManualField(
-                                    labelRes = R.string.manual_local_address,
-                                    value = f("localAddress"),
-                                    onValueChange = { setF("localAddress", it) }
-                                )
-                                ManualField(
-                                    labelRes = R.string.manual_mtu,
-                                    value = f("mtu"),
-                                    onValueChange = { setF("mtu", it) }
-                                )
-                            }
-                        }
+                        "vless" -> VlessEditor(ctx)
+                        "vmess" -> VmessEditor(ctx)
+                        "trojan" -> TrojanEditor(ctx)
+                        "ss" -> SsEditor(ctx)
+                        "socks", "http" -> SocksHttpEditor(ctx)
+                        "hysteria2" -> Hysteria2Editor(ctx)
+                        "wg" -> WgEditor(ctx)
                     }
                 }
                 if (error) {
@@ -586,308 +430,6 @@ private fun ManualConfigEditor(
     )
 }
 
-/**
- * A collapsible section (3.2.19, in the shape of the settings
- * screen's SettingsGroup): a surface card with a hairline border, a
- * header row with a chevron that turns as it opens, and the content
- * below it. The core fields stay outside the sections, always
- * visible; the changeable parts hide behind one of these.
- */
-@Composable
-private fun ManualSection(
-    titleRes: Int,
-    expanded: Boolean,
-    onExpandedChange: (Boolean) -> Unit,
-    content: @Composable ColumnScope.() -> Unit,
-) {
-    Column(
-        modifier = Modifier
-            .fillMaxWidth()
-            .padding(bottom = 8.dp)
-            .background(LiteColors.surface, RoundedCornerShape(14.dp))
-            .border(1.dp, LiteColors.hairline, RoundedCornerShape(14.dp))
-            .clip(RoundedCornerShape(14.dp)),
-    ) {
-        Row(
-            modifier = Modifier
-                .fillMaxWidth()
-                .clickable { onExpandedChange(!expanded) }
-                .padding(horizontal = 14.dp, vertical = 12.dp),
-            verticalAlignment = Alignment.CenterVertically,
-        ) {
-            Text(
-                text = stringResource(titleRes),
-                fontSize = 13.sp,
-                fontWeight = androidx.compose.ui.text.font.FontWeight.SemiBold,
-                color = LiteColors.textSecondary,
-                fontFamily = Vazirmatn,
-                modifier = Modifier.weight(1f),
-            )
-            Box(
-                modifier = Modifier.graphicsLayer { rotationZ = if (expanded) 0f else -90f },
-            ) {
-                ChevronDownIcon(size = 16.dp, color = LiteColors.textSecondary)
-            }
-        }
-        if (expanded) {
-            Column(
-                modifier = Modifier
-                    .fillMaxWidth()
-                    .padding(start = 14.dp, end = 14.dp, bottom = 12.dp),
-                content = content,
-            )
-        }
-    }
-}
-
-@Composable
-private fun ManualField(
-    labelRes: Int,
-    value: String,
-    onValueChange: (String) -> Unit,
-    singleLine: Boolean = true,
-    minLines: Int = 1
-) {
-    OutlinedTextField(
-        value = value,
-        onValueChange = onValueChange,
-        label = {
-            Text(
-                text = stringResource(labelRes),
-                fontSize = 13.sp,
-                color = LiteColors.textSecondary,
-                fontFamily = Vazirmatn
-            )
-        },
-        singleLine = singleLine,
-        minLines = minLines,
-        textStyle = TextStyle(
-            fontFamily = Vazirmatn,
-            fontSize = 14.sp,
-            color = LiteColors.text,
-            textDirection = TextDirection.Ltr
-        ),
-        colors = OutlinedTextFieldDefaults.colors(
-            focusedBorderColor = LiteColors.hairlineStrong,
-            unfocusedBorderColor = LiteColors.hairline,
-            cursorColor = LiteColors.accent,
-            focusedContainerColor = androidx.compose.ui.graphics.Color.Transparent,
-            unfocusedContainerColor = androidx.compose.ui.graphics.Color.Transparent
-        ),
-        shape = RoundedCornerShape(10.dp),
-        modifier = Modifier
-            .fillMaxWidth()
-            .padding(bottom = 8.dp)
-    )
-}
-
-/**
- * Stream-security fields (3.2.7, PattNG's CommonStreamSecurityFields):
- * fingerprint picker, allow-insecure (TLS only), ALPN + cipher suites
- * (TLS only), Reality public key + short id (Reality only).
- */
-@Composable
-private fun TlsFields(
-    security: String,
-    f: (String) -> String,
-    setF: (String, String) -> Unit
-) {
-    if (security == "none") return
-    ManualCycleRow(
-        labelRes = R.string.manual_fingerprint,
-        options = listOf(
-            "", "chrome", "firefox", "safari", "ios", "android",
-            "edge", "qq", "random", "randomized"
-        ),
-        selected = f("fp"),
-        onSelect = { setF("fp", it) }
-    )
-    if (security == "tls") {
-        ManualSwitchRow(
-            labelRes = R.string.manual_allow_insecure,
-            checked = f("allowInsecure") == "1",
-            onChange = { setF("allowInsecure", if (it) "1" else "0") }
-        )
-        ManualField(
-            labelRes = R.string.manual_alpn,
-            value = f("alpn"),
-            onValueChange = { setF("alpn", it) }
-        )
-        ManualField(
-            labelRes = R.string.manual_cipher_suites,
-            value = f("cs"),
-            onValueChange = { setF("cs", it) }
-        )
-        // 3.2.9 (PattNG, the rest): ECH config list + the outbound
-        // the ECH query goes through (raw JSON), verify peer cert by
-        // name, pinned CA SHA-256.
-        ManualField(
-            labelRes = R.string.manual_ech,
-            value = f("ech"),
-            onValueChange = { setF("ech", it) }
-        )
-        ManualField(
-            labelRes = R.string.manual_ech_outbound,
-            value = f("echOutbound"),
-            onValueChange = { setF("echOutbound", it) }
-        )
-        ManualField(
-            labelRes = R.string.manual_vcn,
-            value = f("vcn"),
-            onValueChange = { setF("vcn", it) }
-        )
-        ManualField(
-            labelRes = R.string.manual_pcs,
-            value = f("pcs"),
-            onValueChange = { setF("pcs", it) }
-        )
-    }
-    if (security == "reality") {
-        ManualField(
-            labelRes = R.string.manual_reality_pbk,
-            value = f("pbk"),
-            onValueChange = { setF("pbk", it) }
-        )
-        ManualField(
-            labelRes = R.string.manual_reality_sid,
-            value = f("sid"),
-            onValueChange = { setF("sid", it) }
-        )
-        ManualField(
-            labelRes = R.string.manual_spx,
-            value = f("spx"),
-            onValueChange = { setF("spx", it) }
-        )
-        ManualField(
-            labelRes = R.string.manual_pqv,
-            value = f("pqv"),
-            onValueChange = { setF("pqv", it) }
-        )
-    }
-}
-
-/** Tap-to-cycle row (like the Settings screen's CycleRow). */
-@Composable
-private fun ManualCycleRow(
-    labelRes: Int,
-    options: List<String>,
-    selected: String,
-    onSelect: (String) -> Unit
-) {
-    Row(
-        modifier = Modifier
-            .fillMaxWidth()
-            .clickable(onClick = {
-                val idx = options.indexOf(selected).takeIf { it >= 0 } ?: 0
-                onSelect(options[(idx + 1).mod(options.size)])
-            })
-            .padding(bottom = 8.dp),
-        verticalAlignment = Alignment.CenterVertically
-    ) {
-        Text(
-            text = stringResource(labelRes),
-            fontSize = 13.sp,
-            color = LiteColors.textSecondary,
-            fontFamily = Vazirmatn,
-            modifier = Modifier.weight(1f)
-        )
-        Text(
-            text = selected.ifEmpty { stringResource(R.string.manual_fingerprint_default) },
-            fontSize = 13.sp,
-            fontWeight = androidx.compose.ui.text.font.FontWeight.Bold,
-            color = LiteColors.accent,
-            fontFamily = Vazirmatn
-        )
-    }
-}
-
-/** Label + switch row. */
-@Composable
-private fun ManualSwitchRow(
-    labelRes: Int,
-    checked: Boolean,
-    onChange: (Boolean) -> Unit
-) {
-    Row(
-        modifier = Modifier
-            .fillMaxWidth()
-            .padding(bottom = 8.dp),
-        verticalAlignment = Alignment.CenterVertically
-    ) {
-        Text(
-            text = stringResource(labelRes),
-            fontSize = 13.sp,
-            color = LiteColors.textSecondary,
-            fontFamily = Vazirmatn,
-            modifier = Modifier.weight(1f)
-        )
-        Switch(
-            checked = checked,
-            onCheckedChange = onChange,
-            colors = SwitchDefaults.colors(
-                checkedThumbColor = LiteColors.accent,
-                checkedTrackColor = LiteColors.accent.copy(alpha = 0.5f)
-            )
-        )
-    }
-}
-
-@Composable
-private fun ManualChipRow(
-    labelRes: Int,
-    options: List<String>,
-    selected: String,
-    onSelect: (String) -> Unit
-) {
-    Column(modifier = Modifier.padding(bottom = 8.dp)) {
-        Text(
-            text = stringResource(labelRes),
-            fontSize = 13.sp,
-            color = LiteColors.textSecondary,
-            fontFamily = Vazirmatn
-        )
-        Spacer(Modifier.height(6.dp))
-        Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
-            for (opt in options) {
-                ManualChip(
-                    label = opt,
-                    selected = selected == opt,
-                    onClick = { onSelect(opt) }
-                )
-            }
-        }
-    }
-}
-
-@Composable
-private fun ManualChip(label: String, selected: Boolean, onClick: () -> Unit) {
-    androidx.compose.foundation.layout.Box(
-        modifier = Modifier
-            .background(
-                if (selected) LiteColors.accent
-                else androidx.compose.ui.graphics.Color.Transparent,
-                RoundedCornerShape(20.dp)
-            )
-            .border(
-                1.dp,
-                if (selected) LiteColors.accent else LiteColors.hairlineStrong,
-                RoundedCornerShape(20.dp)
-            )
-            .clickable(onClick = onClick)
-            .padding(horizontal = 14.dp, vertical = 8.dp),
-        contentAlignment = androidx.compose.ui.Alignment.Center
-    ) {
-        Text(
-            text = label,
-            fontSize = 13.sp,
-            fontWeight = androidx.compose.ui.text.font.FontWeight.Bold,
-            color = if (selected) androidx.compose.ui.graphics.Color.White
-            else LiteColors.text,
-            fontFamily = Vazirmatn
-        )
-    }
-}
-
 private fun enc(s: String): String =
     URLEncoder.encode(s, "UTF-8").replace("+", "%20")
 
@@ -904,6 +446,19 @@ private fun buildManualLink(proto: String, f: Map<String, String>): String? {
             .joinToString("&") { "${it.first}=${enc(it.second)}" }
         return if (q.isEmpty()) "" else "?$q"
     }
+    // 1.0.5: KCP params only ride on KCP links; the TCP header type
+    // only on TCP/KCP links.
+    val net = f["net"].orEmpty().ifEmpty { "tcp" }
+    val headerType = if (net == "tcp" || net == "kcp") {
+        f["headerType"].orEmpty().takeIf { it != "none" }.orEmpty()
+    } else ""
+    val kcpParams: List<Pair<String, String>> = if (net == "kcp") {
+        listOf(
+            "seed" to f["kcpSeed"].orEmpty(),
+            "kcpMtu" to f["kcpMtu"].orEmpty(),
+            "kcpTti" to f["kcpTti"].orEmpty(),
+        )
+    } else emptyList()
     return when (proto) {
         "vless" -> {
             val uuid = f["uuid"].orEmpty().trim()
@@ -911,13 +466,15 @@ private fun buildManualLink(proto: String, f: Map<String, String>): String? {
             "vless://$uuid@$addr:$port" + query(
                 "security" to f["security"].orEmpty().ifEmpty { "tls" },
                 "sni" to f["sni"].orEmpty(),
-                "type" to f["net"].orEmpty().ifEmpty { "tcp" },
+                "type" to net,
                 "path" to f["path"].orEmpty(),
                 "host" to f["host"].orEmpty(),
                 // 3.2.7 (PattNG share link): fingerprint, allow-insecure,
                 // ALPN, cipher suites, Reality key/id, flow.
                 // 3.2.9 (the rest): ECH, ECH outbound, verify-by-name,
                 // pinned CA, spiderX, ML-DSA verify.
+                // 1.0.5: KCP (headerType/seed/mtu/tti), finalMask,
+                // encryption.
                 "fp" to f["fp"].orEmpty(),
                 "allowInsecure" to if (f["allowInsecure"] == "1") "1" else "",
                 "alpn" to f["alpn"].orEmpty(),
@@ -931,6 +488,10 @@ private fun buildManualLink(proto: String, f: Map<String, String>): String? {
                 "pcs" to f["pcs"].orEmpty(),
                 "spx" to f["spx"].orEmpty(),
                 "pqv" to f["pqv"].orEmpty(),
+                "headerType" to headerType,
+                *kcpParams.toTypedArray(),
+                "finalmask" to f["finalmask"].orEmpty(),
+                "encryption" to f["encryption"].orEmpty(),
             ) + frag
         }
         "vmess" -> {
@@ -943,9 +504,12 @@ private fun buildManualLink(proto: String, f: Map<String, String>): String? {
                 put("port", port)
                 put("id", uuid)
                 put("aid", "0")
-                put("scy", "auto")
-                put("net", f["net"].orEmpty().ifEmpty { "tcp" })
-                put("type", "none")
+                put("scy", f["vmessSecurity"].orEmpty().ifEmpty { "auto" })
+                put("net", net)
+                // 1.0.5: the header type rides in "type" (the old code
+                // hardcoded "none", so a TCP+HTTP or KCP header was
+                // lost on save); KCP tuning + finalMask ride too.
+                put("type", headerType.ifEmpty { "none" })
                 put("host", f["host"].orEmpty())
                 put("path", f["path"].orEmpty())
                 put("tls", f["security"].orEmpty().ifEmpty { "tls" })
@@ -960,6 +524,12 @@ private fun buildManualLink(proto: String, f: Map<String, String>): String? {
                 put("pcs", f["pcs"].orEmpty())
                 put("pqv", f["pqv"].orEmpty())
                 put("spx", f["spx"].orEmpty())
+                if (net == "kcp") {
+                    put("seed", f["kcpSeed"].orEmpty())
+                    put("kcpMtu", f["kcpMtu"].orEmpty())
+                    put("kcpTti", f["kcpTti"].orEmpty())
+                }
+                put("finalMask", f["finalmask"].orEmpty())
             }
             "vmess://" + Base64.encodeToString(
                 j.toString().toByteArray(Charsets.UTF_8),
@@ -986,6 +556,8 @@ private fun buildManualLink(proto: String, f: Map<String, String>): String? {
                 "pcs" to f["pcs"].orEmpty(),
                 "spx" to f["spx"].orEmpty(),
                 "pqv" to f["pqv"].orEmpty(),
+                // 1.0.5: finalMask.
+                "finalmask" to f["finalmask"].orEmpty(),
             ) + frag
         }
         "ss" -> {
@@ -996,6 +568,10 @@ private fun buildManualLink(proto: String, f: Map<String, String>): String? {
             "ss://" + Base64.encodeToString(
                 raw.toByteArray(Charsets.UTF_8),
                 Base64.URL_SAFE or Base64.NO_WRAP
+            ) + query(
+                // 1.0.5: finalMask rides as a query param (the
+                // parser reads it; other clients ignore it).
+                "finalmask" to f["finalmask"].orEmpty(),
             ) + frag
         }
         "socks", "http" -> {
@@ -1021,6 +597,8 @@ private fun buildManualLink(proto: String, f: Map<String, String>): String? {
                 "echOutbound" to f["echOutbound"].orEmpty(),
                 "vcn" to f["vcn"].orEmpty(),
                 "pcs" to f["pcs"].orEmpty(),
+                // 1.0.5: finalMask.
+                "finalmask" to f["finalmask"].orEmpty(),
             ) + frag
         }
         "wg" -> {
@@ -1032,6 +610,9 @@ private fun buildManualLink(proto: String, f: Map<String, String>): String? {
                 "allowedIPs" to f["allowedIps"].orEmpty().ifEmpty { "0.0.0.0/0,::/0" },
                 "address" to f["localAddress"].orEmpty(),
                 "mtu" to f["mtu"].orEmpty(),
+                // 1.0.5: pre-shared key + reserved.
+                "presharedKey" to f["preSharedKey"].orEmpty(),
+                "reserved" to f["reserved"].orEmpty(),
             ) + frag
         }
         "json" -> {
