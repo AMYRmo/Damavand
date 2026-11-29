@@ -219,6 +219,11 @@ private fun fieldsFromParsed(p: XrayConfig.Parsed, name: String): Map<String, St
             f["vcn"] = p.verifyPeerCertByName
             f["pcs"] = p.pinnedCA256
             f["finalmask"] = p.finalMaskJson
+            // 1.0.8 (slice 5): bandwidth + port hopping.
+            f["brutalUp"] = p.hyBrutalUp
+            f["brutalDown"] = p.hyBrutalDown
+            f["hopPorts"] = p.hyHopPorts
+            f["hopInterval"] = p.hyHopInterval
         }
         "masque" -> {
             // 1.0.6 (PattNG P76, MasqueFmt): the WARP private key
@@ -726,6 +731,17 @@ private fun buildManualLink(proto: String, f: Map<String, String>): String? {
                 "pcs" to f["pcs"].orEmpty(),
                 // 1.0.5: finalMask.
                 "finalmask" to f["finalmask"].orEmpty(),
+                // 1.0.8 (slice 5): port hopping rides `mport`
+                // (PattNG Hysteria2Fmt); the hop interval rides
+                // `hopinterval`. Bandwidth rides integer-Mbps
+                // `upmbps`/`downmbps` (the hysteria2 URI standard);
+                // the editor string is normalized to whole Mbps so
+                // the link round-trips exactly (sub-Mbps values
+                // become 1 Mbps on save).
+                "mport" to f["hopPorts"].orEmpty(),
+                "hopinterval" to f["hopInterval"].orEmpty(),
+                "upmbps" to (XrayConfig.Hy2Tuning.toMbpsInt(f["brutalUp"].orEmpty()).takeIf { it > 0 }?.toString() ?: ""),
+                "downmbps" to (XrayConfig.Hy2Tuning.toMbpsInt(f["brutalDown"].orEmpty()).takeIf { it > 0 }?.toString() ?: ""),
             ) + frag
         }
         "wg" -> {
