@@ -5,7 +5,6 @@ import android.content.ClipboardManager
 import android.content.Context
 import android.content.Intent
 import android.net.Uri
-import android.widget.Toast
 import androidx.compose.foundation.ExperimentalFoundationApi
 import androidx.compose.foundation.Image
 import androidx.compose.foundation.background
@@ -27,6 +26,8 @@ import androidx.compose.foundation.layout.height
 import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.layout.size
 import androidx.compose.foundation.layout.width
+import androidx.compose.foundation.rememberScrollState
+import androidx.compose.foundation.verticalScroll
 import androidx.compose.foundation.lazy.LazyColumn
 import androidx.compose.foundation.lazy.LazyListState
 import androidx.activity.compose.BackHandler
@@ -69,6 +70,7 @@ import androidx.compose.ui.text.style.TextDirection
 import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
+import com.amyrmo.damavand.lite.AppNotificationManager
 import com.amyrmo.damavand.lite.AutoSelectIds
 import com.amyrmo.damavand.lite.Chain
 import com.amyrmo.damavand.lite.QrShare
@@ -80,6 +82,8 @@ import com.amyrmo.damavand.lite.ui.LiteViewModel
 import com.amyrmo.damavand.lite.ui.SubError
 import com.amyrmo.damavand.lite.ui.components.ChainLineIcon
 import com.amyrmo.damavand.lite.ui.components.CheckLineIcon
+import com.amyrmo.damavand.lite.ui.components.ChevronDownVector
+import com.amyrmo.damavand.lite.ui.components.PlusLineIcon
 import com.amyrmo.damavand.lite.ui.components.BoltVector
 import com.amyrmo.damavand.lite.ui.components.CheckVector
 import com.amyrmo.damavand.lite.ui.components.CircleIconButton
@@ -179,6 +183,10 @@ fun ServersScreen(
     var selectedIds by remember { mutableStateOf<Set<String>>(emptySet()) }
     var menuProfile by remember { mutableStateOf<Profile?>(null) }
     var menuChain by remember { mutableStateOf<Chain?>(null) }
+    // 1.0.6 (PattNG P76): the chain being edited in the detail
+    // dialog — stored as an id so the dialog always reads the
+    // fresh chain from the list after each member change.
+    var editingChainId by remember { mutableStateOf<String?>(null) }
     var editProfile by remember { mutableStateOf<Profile?>(null) }
     var shareProfile by remember { mutableStateOf<Profile?>(null) }
     var moveProfile by remember { mutableStateOf<Profile?>(null) }
@@ -962,7 +970,7 @@ fun ServersScreen(
                                 addInitialUrl = clip.trim()
                                 showAddDialog = true
                             } else {
-                                Toast.makeText(context, context.getString(R.string.add_clipboard_empty), Toast.LENGTH_SHORT).show()
+                                AppNotificationManager.show(context.getString(R.string.add_clipboard_empty))
                             }
                         }
                     )
@@ -1086,6 +1094,13 @@ fun ServersScreen(
                             vm.selectChain(chainMenuTarget.id)
                             menuChain = null
                             onConnectRequest()
+                        }
+                    )
+                    AddSheetRow(
+                        labelRes = R.string.chain_edit_members,
+                        onClick = {
+                            editingChainId = chainMenuTarget.id
+                            menuChain = null
                         }
                     )
                     AddSheetRow(
@@ -1220,6 +1235,21 @@ fun ServersScreen(
                 chainToDelete = null
             },
             onDismiss = { chainToDelete = null }
+        )
+    }
+
+    // 1.0.6 (PattNG P76): chain detail editor — view, remove,
+    // reorder and add members. The chain is looked up fresh on
+    // every recomposition, so a member change (or a delete from
+    // dropping below two members) is reflected immediately; when
+    // the chain is gone the dialog closes itself.
+    val editingChain = chains.firstOrNull { it.id == editingChainId }
+    if (editingChain != null) {
+        ChainDetailDialog(
+            chain = editingChain,
+            profiles = profiles,
+            onDismiss = { editingChainId = null },
+            onUpdateMembers = { members -> vm.updateChainMembers(editingChain.id, members) },
         )
     }
 
@@ -1517,7 +1547,11 @@ private fun SubscriptionCard(
         val expiryText = when {
             expired -> stringResource(R.string.subs_expired)
             exhausted -> stringResource(R.string.subs_quota_exhausted)
-            daysLeft == null -> null
+            // 1.0.6 (PattNG P76, f94e9978): the panel reports usage
+            // but no expiry — show ∞ instead of a blank. A sub with
+            // no usage info at all keeps no expiry text, so its card
+            // does not gain a lone-∞ row.
+            daysLeft == null -> if (usageText != null) "∞" else null
             daysLeft <= 0 -> stringResource(R.string.subs_expires_today)
             daysLeft == 1 -> stringResource(R.string.subs_one_day_left)
             else -> stringResource(
@@ -1786,6 +1820,177 @@ private fun ChainRow(
 }
 
 // ---- Server row (§5.2; 3.1.0: ping chip + one ⋮ menu) ----
+
+/** Swap two positions in a list, returning a new list. */
+private fun <T> List<T>.swapped(i: Int, j: Int): List<T> =
+    toMutableList().also { val t = it[i]; it[i] = it[j]; it[j] = t }
+
+/**
+ * Chain detail editor (1.0.6, PattNG P76 — chain members as a
+ * list, picked from a searchable list): the members in order with
+ * up / down / remove, plus a search field to append any server
+ * that is not a member yet. Changes apply immediately through
+ * [onUpdateMembers]; dropping below two members deletes the chain
+ * (the VM's rule) and the dialog closes itself because the chain
+ * disappears from the list.
+ */
+@Composable
+private fun ChainDetailDialog(
+    chain: Chain,
+    profiles: List<Profile>,
+    onDismiss: () -> Unit,
+    onUpdateMembers: (List<String>) -> Unit,
+) {
+    var query by rememberSaveable { mutableStateOf("") }
+    val members = chain.memberIds.mapNotNull { id -> profiles.firstOrNull { it.id == id } }
+    val candidates = profiles
+        .filter { it.id !in chain.memberIds }
+        .filter {
+            query.isBlank() ||
+                it.name.contains(query, ignoreCase = true) ||
+                it.address.contains(query, ignoreCase = true)
+        }
+    AlertDialog(
+        onDismissRequest = onDismiss,
+        title = {
+            Text(
+                text = chain.name,
+                fontSize = 16.sp,
+                fontWeight = FontWeight.Bold,
+                color = LiteColors.text,
+                fontFamily = Vazirmatn
+            )
+        },
+        text = {
+            Column(
+                modifier = Modifier
+                    .fillMaxWidth()
+                    .verticalScroll(rememberScrollState())
+            ) {
+                members.forEachIndexed { index, profile ->
+                    Row(
+                        modifier = Modifier.fillMaxWidth(),
+                        verticalAlignment = Alignment.CenterVertically
+                    ) {
+                        Text(
+                            text = "${index + 1}. ${profile.name}",
+                            fontSize = 14.sp,
+                            color = LiteColors.text,
+                            fontFamily = Vazirmatn,
+                            maxLines = 1,
+                            overflow = TextOverflow.Ellipsis,
+                            modifier = Modifier.weight(1f)
+                        )
+                        CircleIconButton(
+                            buttonSize = 32.dp,
+                            glyphSize = 16.dp,
+                            filled = false,
+                            onClick = {
+                                if (index > 0) onUpdateMembers(chain.memberIds.swapped(index, index - 1))
+                            },
+                            glyphColor = if (index > 0) LiteColors.text else LiteColors.textMuted,
+                            icon = ChevronDownVector,
+                            flip = true,
+                            contentDescription = stringResource(R.string.chain_move_up)
+                        )
+                        Spacer(Modifier.width(4.dp))
+                        CircleIconButton(
+                            buttonSize = 32.dp,
+                            glyphSize = 16.dp,
+                            filled = false,
+                            onClick = {
+                                if (index < members.size - 1) onUpdateMembers(chain.memberIds.swapped(index, index + 1))
+                            },
+                            glyphColor = if (index < members.size - 1) LiteColors.text else LiteColors.textMuted,
+                            icon = ChevronDownVector,
+                            contentDescription = stringResource(R.string.chain_move_down)
+                        )
+                        Spacer(Modifier.width(4.dp))
+                        Box(
+                            modifier = Modifier
+                                .size(32.dp)
+                                .background(Color.Transparent, CircleShape)
+                                .border(1.dp, LiteColors.hairline, CircleShape)
+                                .clickable {
+                                    onUpdateMembers(chain.memberIds - profile.id)
+                                },
+                            contentAlignment = Alignment.Center
+                        ) {
+                            TrashLineIcon(size = 14.dp, color = LiteColors.error)
+                        }
+                    }
+                    Spacer(Modifier.height(8.dp))
+                }
+                Spacer(Modifier.height(4.dp))
+                OutlinedTextField(
+                    value = query,
+                    onValueChange = { query = it },
+                    placeholder = {
+                        Text(
+                            text = stringResource(R.string.chain_add_search),
+                            fontSize = 13.sp,
+                            color = LiteColors.textMuted,
+                            fontFamily = Vazirmatn
+                        )
+                    },
+                    singleLine = true,
+                    textStyle = TextStyle(fontFamily = Vazirmatn, fontSize = 14.sp, color = LiteColors.text),
+                    colors = OutlinedTextFieldDefaults.colors(
+                        focusedBorderColor = LiteColors.hairlineStrong,
+                        unfocusedBorderColor = LiteColors.hairline,
+                        cursorColor = LiteColors.accent,
+                        focusedContainerColor = Color.Transparent,
+                        unfocusedContainerColor = Color.Transparent
+                    ),
+                    shape = RoundedCornerShape(10.dp),
+                    modifier = Modifier.fillMaxWidth()
+                )
+                Spacer(Modifier.height(8.dp))
+                candidates.take(30).forEach { profile ->
+                    Row(
+                        modifier = Modifier
+                            .fillMaxWidth()
+                            .clickable { onUpdateMembers(chain.memberIds + profile.id) }
+                            .padding(vertical = 8.dp),
+                        verticalAlignment = Alignment.CenterVertically
+                    ) {
+                        Text(
+                            text = profile.name,
+                            fontSize = 14.sp,
+                            color = LiteColors.text,
+                            fontFamily = Vazirmatn,
+                            maxLines = 1,
+                            overflow = TextOverflow.Ellipsis,
+                            modifier = Modifier.weight(1f)
+                        )
+                        PlusLineIcon(size = 16.dp, color = LiteColors.accent)
+                    }
+                }
+                if (candidates.isEmpty()) {
+                    Text(
+                        text = stringResource(R.string.chain_add_empty),
+                        fontSize = 12.sp,
+                        color = LiteColors.textMuted,
+                        fontFamily = Vazirmatn
+                    )
+                }
+            }
+        },
+        confirmButton = {
+            TextButton(onClick = onDismiss) {
+                Text(
+                    text = stringResource(R.string.chain_done),
+                    fontSize = 14.sp,
+                    fontWeight = FontWeight.Bold,
+                    color = LiteColors.text,
+                    fontFamily = Vazirmatn
+                )
+            }
+        },
+        containerColor = LiteColors.surface,
+        shape = RoundedCornerShape(20.dp)
+    )
+}
 
 @OptIn(ExperimentalFoundationApi::class)
 @Composable
@@ -2227,7 +2432,7 @@ private fun ShareProfileDialog(profile: Profile, onDismiss: () -> Unit) {
                 onClick = {
                     val clip = context.getSystemService(Context.CLIPBOARD_SERVICE) as? ClipboardManager
                     clip?.setPrimaryClip(ClipData.newPlainText("damavand-lite", profile.link))
-                    Toast.makeText(context, context.getString(R.string.server_share_copy), Toast.LENGTH_SHORT).show()
+                    AppNotificationManager.show(context.getString(R.string.server_share_copy))
                     onDismiss()
                 }
             ) {
