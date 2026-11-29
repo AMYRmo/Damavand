@@ -26,8 +26,6 @@ import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.foundation.text.KeyboardOptions
 import androidx.compose.material3.AlertDialog
 import androidx.compose.material3.CircularProgressIndicator
-import androidx.compose.material3.FilterChip
-import androidx.compose.material3.FilterChipDefaults
 import androidx.compose.material3.OutlinedTextField
 import androidx.compose.material3.OutlinedTextFieldDefaults
 import androidx.compose.material3.Switch
@@ -60,7 +58,6 @@ import com.amyrmo.damavand.lite.AppNotificationManager
 import com.amyrmo.damavand.lite.R
 import com.amyrmo.damavand.lite.Subscription
 import com.amyrmo.damavand.lite.SubscriptionPreset
-import com.amyrmo.damavand.lite.SubscriptionUserAgents
 import com.amyrmo.damavand.lite.ui.LiteViewModel
 import com.amyrmo.damavand.lite.ui.components.ChevronDownVector
 import com.amyrmo.damavand.lite.ui.components.ChevronUpVector
@@ -100,7 +97,6 @@ fun SubscriptionsScreen(vm: LiteViewModel, onBack: () -> Unit) {
 
     var addName by rememberSaveable { mutableStateOf("") }
     var addUrl by rememberSaveable { mutableStateOf("") }
-    var addUa by rememberSaveable { mutableStateOf<String?>(null) }
     var addedUrl by remember { mutableStateOf<String?>(null) }
     val subImport by vm.subImport.collectAsState()
     val adding = subImport == LiteViewModel.SubImportState.Adding
@@ -121,7 +117,6 @@ fun SubscriptionsScreen(vm: LiteViewModel, onBack: () -> Unit) {
                 )
                 addName = ""
                 addUrl = ""
-                addUa = null
             }
             is LiteViewModel.SubImportState.Failed -> {
                 vm.resetSubImport()
@@ -179,26 +174,13 @@ fun SubscriptionsScreen(vm: LiteViewModel, onBack: () -> Unit) {
                 ltr = true,
                 keyboardType = KeyboardType.Uri
             )
-            Spacer(Modifier.height(8.dp))
-            UserAgentPicker(
-                selected = addUa,
-                onSelected = { addUa = it },
-                enabled = !adding
-            )
-            Spacer(Modifier.height(8.dp))
-            Text(
-                text = stringResource(R.string.subs_ua_hint),
-                fontSize = 12.sp,
-                color = LiteColors.textSecondary,
-                fontFamily = Vazirmatn
-            )
             Spacer(Modifier.height(12.dp))
             AddFetchButton(
                 enabled = addUrl.isNotBlank() && !adding,
                 adding = adding,
                 onClick = {
                     addedUrl = addUrl.trim()
-                    vm.addSubscription(addUrl.trim(), addName.trim(), addUa)
+                    vm.addSubscription(addUrl.trim(), addName.trim())
                 }
             )
             Spacer(Modifier.height(24.dp))
@@ -302,8 +284,8 @@ fun SubscriptionsScreen(vm: LiteViewModel, onBack: () -> Unit) {
         EditSubscriptionDialog(
             sub = editing,
             onDismiss = { editSub = null },
-            onSave = { name, ua, url, preset ->
-                vm.editSubscription(editing.id, name, ua, url, preset)
+            onSave = { name, url, preset ->
+                vm.editSubscription(editing.id, name, url, preset)
                 editSub = null
             }
         )
@@ -435,113 +417,6 @@ private fun AddFetchButton(enabled: Boolean, adding: Boolean, onClick: () -> Uni
             fontFamily = Vazirmatn
         )
     }
-}
-
-/**
- * The per-subscription User-Agent picker (1.0.9, ZedSecure
- * `UserAgentPicker`): Damavand (the default, stored as ""), v2rayNG,
- * sing-box, Custom (a text field). Any stored value that matches
- * none of the three presets shows as Custom with the value kept.
- */
-@OptIn(ExperimentalLayoutApi::class)
-@Composable
-private fun UserAgentPicker(
-    selected: String?,
-    onSelected: (String?) -> Unit,
-    enabled: Boolean = true,
-) {
-    val stored = selected?.trim().orEmpty()
-    val choice = when (stored) {
-        "" -> "damavand"
-        SubscriptionUserAgents.V2RAYNG -> "v2rayng"
-        SubscriptionUserAgents.SING_BOX -> "singbox"
-        else -> "custom"
-    }
-    var customText by remember(stored) { mutableStateOf(if (choice == "custom") stored else "") }
-    // Whether the Custom field is open — kept separate from the
-    // stored value, so tapping Custom with an empty field never
-    // stores the literal word "custom" as the User-Agent.
-    var customOpen by remember { mutableStateOf(choice == "custom") }
-    Column {
-        Text(
-            text = stringResource(R.string.subs_ua_preset),
-            fontSize = 13.sp,
-            fontWeight = FontWeight.SemiBold,
-            color = LiteColors.textSecondary,
-            fontFamily = Vazirmatn
-        )
-        Spacer(Modifier.height(6.dp))
-        FlowRow(
-            horizontalArrangement = Arrangement.spacedBy(8.dp),
-            verticalArrangement = Arrangement.spacedBy(8.dp)
-        ) {
-            UaChip(
-                labelRes = R.string.subs_ua_damavand,
-                selected = choice == "damavand" && !customOpen,
-                enabled = enabled,
-                onClick = { customOpen = false; onSelected(null) }
-            )
-            UaChip(
-                labelRes = R.string.subs_ua_v2rayng,
-                selected = choice == "v2rayng",
-                enabled = enabled,
-                onClick = { customOpen = false; onSelected(SubscriptionUserAgents.V2RAYNG) }
-            )
-            UaChip(
-                labelRes = R.string.subs_ua_singbox,
-                selected = choice == "singbox",
-                enabled = enabled,
-                onClick = { customOpen = false; onSelected(SubscriptionUserAgents.SING_BOX) }
-            )
-            UaChip(
-                labelRes = R.string.subs_ua_custom,
-                selected = customOpen,
-                enabled = enabled,
-                onClick = { customOpen = true; onSelected(customText.ifBlank { null }) }
-            )
-        }
-        if (customOpen) {
-            Spacer(Modifier.height(8.dp))
-            SubTextField(
-                value = customText,
-                onValueChange = {
-                    customText = it
-                    onSelected(it.ifBlank { null })
-                },
-                placeholderRes = R.string.subs_user_agent,
-                enabled = enabled,
-                ltr = true
-            )
-        }
-    }
-}
-
-@Composable
-private fun UaChip(labelRes: Int, selected: Boolean, enabled: Boolean, onClick: () -> Unit) {
-    FilterChip(
-        selected = selected,
-        onClick = onClick,
-        enabled = enabled,
-        label = {
-            Text(
-                text = stringResource(labelRes),
-                fontSize = 13.sp,
-                fontFamily = Vazirmatn
-            )
-        },
-        colors = FilterChipDefaults.filterChipColors(
-            selectedContainerColor = LiteColors.accent,
-            selectedLabelColor = Color.White,
-            containerColor = LiteColors.surface2,
-            labelColor = LiteColors.text
-        ),
-        border = FilterChipDefaults.filterChipBorder(
-            enabled = enabled,
-            selected = selected,
-            borderColor = LiteColors.hairline,
-            selectedBorderColor = Color.Transparent
-        )
-    )
 }
 
 @Composable
@@ -816,21 +691,20 @@ private fun SubLinkChip(label: String, onClick: () -> Unit) {
 }
 
 /**
- * The edit dialog (1.0.9, ZedSecure `subs_edit`): name, URL,
- * User-Agent picker, and the collapsible preset section — open by
- * default when the preset is non-empty. A group edits its name
- * only. Saving with a changed preset re-fetches the subscription
- * (the ViewModel handles that).
+ * The edit dialog (1.0.9, ZedSecure `subs_edit`; 1.0.10: the
+ * User-Agent picker is gone): name, URL, and the collapsible
+ * preset section — open by default when the preset is non-empty.
+ * A group edits its name only. Saving with a changed preset
+ * re-fetches the subscription (the ViewModel handles that).
  */
 @Composable
 private fun EditSubscriptionDialog(
     sub: Subscription,
     onDismiss: () -> Unit,
-    onSave: (name: String, ua: String?, url: String, preset: SubscriptionPreset) -> Unit,
+    onSave: (name: String, url: String, preset: SubscriptionPreset) -> Unit,
 ) {
     var name by remember(sub.id) { mutableStateOf(sub.name) }
     var url by remember(sub.id) { mutableStateOf(sub.url) }
-    var ua by remember(sub.id) { mutableStateOf(sub.userAgent) }
     var presetAddress by remember(sub.id) { mutableStateOf(sub.preset.address) }
     var presetFp by remember(sub.id) { mutableStateOf(sub.preset.fingerprint) }
     var presetAlpn by remember(sub.id) { mutableStateOf(sub.preset.alpn) }
@@ -868,8 +742,6 @@ private fun EditSubscriptionDialog(
                         minLines = 2
                     )
                     Spacer(Modifier.height(8.dp))
-                    UserAgentPicker(selected = ua, onSelected = { ua = it })
-                    Spacer(Modifier.height(12.dp))
                     Row(
                         modifier = Modifier
                             .fillMaxWidth()
@@ -952,7 +824,6 @@ private fun EditSubscriptionDialog(
                 onClick = {
                     onSave(
                         name.trim(),
-                        ua?.trim()?.takeIf { it.isNotEmpty() },
                         url.trim(),
                         SubscriptionPreset(
                             address = presetAddress.trim(),
