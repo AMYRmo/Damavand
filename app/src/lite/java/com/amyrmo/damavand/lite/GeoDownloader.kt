@@ -261,9 +261,11 @@ class GeoDownloader(private val context: Context) {
                 val conn = HttpFetch.openConnection(
                     context, com.amyrmo.damavand.lite.aether.PsiphonServerList.PSIPHON_SERVERS_URL,
                     15_000, 60_000, "DamavandLite/2.0.2",
-                )
+                ) ?: return@Thread
                 try {
-                    val bytes = HttpFetch.readBytesCapped(conn.inputStream, 64L * 1024 * 1024) ?: return
+                    // 1.0.7 (C-20 fix): the cap is an Int, not a Long.
+                    val bytes = HttpFetch.readBytesCapped(conn.inputStream, 64 * 1024 * 1024)
+                        ?: return@Thread
                     // Throws unless the download is a valid, signed list.
                     val text = com.amyrmo.damavand.lite.aether.PsiphonServerList.unpack(
                         bytes, com.amyrmo.damavand.lite.aether.PsiphonServerList.SIGNING_KEY,
@@ -523,9 +525,11 @@ class GeoDownloader(private val context: Context) {
         // on or off, even when one path is broken.
         val conn = HttpFetch.openConnection(context, url, 20_000, 120_000, "DamavandLite/2.0.2")
             ?: throw java.io.IOException("connection failed")
+        // 1.0.7 (C-23 fix): the digest lives OUTSIDE the try — the
+        // checksum check below the finally block reads it.
+        val digest = MessageDigest.getInstance("SHA-256")
         try {
             val total = conn.contentLengthLong
-            val digest = MessageDigest.getInstance("SHA-256")
             FileOutputStream(out).use { fos ->
                 conn.inputStream.use { input ->
                     val buf = ByteArray(32 * 1024)
@@ -586,6 +590,8 @@ class GeoDownloader(private val context: Context) {
     }
 
     companion object {
+        private const val TAG = "GeoDownloader"
+
         /** The URL each asset downloads from unless the user set another (3.2.11, PattNG UserAssetUrlActivity). */
         const val DEFAULT_GEOIP_URL = "https://cdn.jsdelivr.net/gh/Loyalsoldier/v2ray-rules-dat@release/geoip.dat"
         const val DEFAULT_GEOSITE_URL = "https://cdn.jsdelivr.net/gh/Loyalsoldier/v2ray-rules-dat@release/geosite.dat"
