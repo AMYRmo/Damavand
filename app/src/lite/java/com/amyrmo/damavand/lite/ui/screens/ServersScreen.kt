@@ -70,7 +70,6 @@ import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
 import com.amyrmo.damavand.lite.AutoSelectIds
-import com.amyrmo.damavand.lite.BuiltInPsiphon
 import com.amyrmo.damavand.lite.Chain
 import com.amyrmo.damavand.lite.QrShare
 import com.amyrmo.damavand.lite.R
@@ -347,7 +346,7 @@ fun ServersScreen(
         // takes one item between the card row and the rows.
         // 1.0.1.5: except when the group has no usable Auto member —
         // then the card is hidden (see the Auto card above).
-        val autoShown = if (group.profiles.any { !it.isAether && !it.isPsiphon && it.proto != "custom" }) 1 else 0
+        val autoShown = if (group.profiles.any { !it.isAether && it.proto != "custom" }) 1 else 0
         val target = 2 + banner + chains.size + 1 + autoShown + rowPos
         scope.launch {
             kotlinx.coroutines.delay(150)
@@ -719,18 +718,14 @@ fun ServersScreen(
                                                 expanded = chipMenuOpen,
                                                 onDismissRequest = { chipMenuOpen = false }
                                             ) {
-                                                // 1.0.1.5 (BuiltInPsiphon): the built-in
-                                                // group has nothing to refresh from.
-                                                if (!BuiltInPsiphon.isBuiltIn(group.key)) {
-                                                    MenuActionItem(
-                                                        labelRes = R.string.subs_update,
-                                                        enabled = true,
-                                                        onClick = {
-                                                            chipMenuOpen = false
-                                                            vm.updateSubscription(group.key)
-                                                        }
-                                                    )
-                                                }
+                                                MenuActionItem(
+                                                    labelRes = R.string.subs_update,
+                                                    enabled = true,
+                                                    onClick = {
+                                                        chipMenuOpen = false
+                                                        vm.updateSubscription(group.key)
+                                                    }
+                                                )
                                                 // 1.0.1.5: share the subscription's URL
                                                 // through the system sheet.
                                                 MenuActionItem(
@@ -793,14 +788,13 @@ fun ServersScreen(
                 // select it, play to connect through it, (i) for the
                 // live members + switch history. The core measures the
                 // members and switches by itself; there is no toggle.
-                // 1.0.1.5: no card when the group has no usable Auto
-                // member — an Aether profile or a custom config has no
-                // single outbound, so Auto over a group of only those
-                // (the built-in Psiphon group) would just error.
-                // 1.0.1.6 (Psiphon): a Psiphon profile is no outbound either.
+                // No card when the group has no usable Auto member —
+                // an Aether profile or a custom config has no single
+                // outbound, so Auto over a group of only those would
+                // just error.
                 val autoGroup = selectedGroup
                 if (autoGroup != null && autoId != null &&
-                    autoGroup.profiles.any { !it.isAether && !it.isPsiphon && it.proto != "custom" }) {
+                    autoGroup.profiles.any { !it.isAether && it.proto != "custom" }) {
                     item(key = "auto-card") {
                         AutoSelectCard(
                             groupLabel = vm.groupLabel(autoGroup.key),
@@ -1128,12 +1122,7 @@ fun ServersScreen(
     if (editing != null) {
         // 3.2.10 (Aether): an Aether profile edits its settings,
         // not a link — the link is just its stable id.
-        // 1.0.1.6 (Psiphon): a Psiphon profile has no editor — its
-        // country is the profile (the menu hides Edit for it, so this
-        // is only a guard).
-        if (editing.isPsiphon) {
-            // No dialog.
-        } else if (editing.isAether) {
+        if (editing.isAether) {
             AetherEditDialog(
                 profile = editing,
                 vm = vm,
@@ -1443,39 +1432,34 @@ private fun SubscriptionCard(
                 )
             }
             Spacer(Modifier.width(8.dp))
-            // 1.0.1.5 (BuiltInPsiphon): the built-in group has nothing
-            // to refresh from — no sync button at all, instead of one
-            // that spins and changes nothing.
-            if (!BuiltInPsiphon.isBuiltIn(subscription.url)) {
-                // 3.2.21 (Damavand): while this subscription updates,
-                // a spinner takes the sync button's place.
-                if (updating) {
-                    Box(
-                        modifier = Modifier.size(44.dp),
-                        contentAlignment = Alignment.Center
-                    ) {
-                        CircularProgressIndicator(
-                            modifier = Modifier.size(22.dp),
-                            color = LiteColors.accent,
-                            strokeWidth = 2.5.dp
-                        )
-                    }
-                } else {
-                    Box(
-                        modifier = Modifier
-                            .size(44.dp)
-                            .clip(CircleShape)
-                            .background(LiteColors.accent)
-                            .clickable(onClick = onRefresh),
-                        contentAlignment = Alignment.Center
-                    ) {
-                        Icon(
-                            imageVector = RefreshVector,
-                            contentDescription = stringResource(R.string.subs_update),
-                            tint = Color.White,
-                            modifier = Modifier.size(22.dp)
-                        )
-                    }
+            // 3.2.21 (Damavand): while this subscription updates,
+            // a spinner takes the sync button's place.
+            if (updating) {
+                Box(
+                    modifier = Modifier.size(44.dp),
+                    contentAlignment = Alignment.Center
+                ) {
+                    CircularProgressIndicator(
+                        modifier = Modifier.size(22.dp),
+                        color = LiteColors.accent,
+                        strokeWidth = 2.5.dp
+                    )
+                }
+            } else {
+                Box(
+                    modifier = Modifier
+                        .size(44.dp)
+                        .clip(CircleShape)
+                        .background(LiteColors.accent)
+                        .clickable(onClick = onRefresh),
+                    contentAlignment = Alignment.Center
+                ) {
+                    Icon(
+                        imageVector = RefreshVector,
+                        contentDescription = stringResource(R.string.subs_update),
+                        tint = Color.White,
+                        modifier = Modifier.size(22.dp)
+                    )
                 }
             }
         }
@@ -1935,15 +1919,12 @@ private fun ServerRow(
             }
         }
         // Ping chip (3.1.0, PattNG): a colored value chip; tap to re-test.
-        // 1.0.1.6 (Psiphon): a Psiphon profile has no ping — no chip.
-        if (!profile.isPsiphon) {
-            Spacer(Modifier.width(8.dp))
-            PingChip(
-                profile = profile,
-                isTesting = isTesting,
-                onPing = onPing
-            )
-        }
+        Spacer(Modifier.width(8.dp))
+        PingChip(
+            profile = profile,
+            isTesting = isTesting,
+            onPing = onPing
+        )
         // One ⋮ menu per row (3.1.0): edit / duplicate / share /
         // test / move / delete — no standalone trash or refresh icon.
         Spacer(Modifier.width(8.dp))
@@ -2021,17 +2002,11 @@ private fun ProfileMenu(
         },
         text = {
             Column {
-                // 1.0.1.6 (Psiphon): a Psiphon profile has nothing to
-                // edit (its country IS the profile) and nothing to test.
-                if (!profile.isPsiphon) {
-                    MenuRow(icon = { EditLineIcon(size = 18.dp, color = LiteColors.text) }, labelRes = R.string.server_menu_edit, onClick = onEdit)
-                }
+                MenuRow(icon = { EditLineIcon(size = 18.dp, color = LiteColors.text) }, labelRes = R.string.server_menu_edit, onClick = onEdit)
                 MenuRow(icon = { CopyLineIcon(size = 18.dp, color = LiteColors.text) }, labelRes = R.string.server_menu_duplicate, onClick = onDuplicate)
                 MenuRow(icon = { ShareLineIcon(size = 18.dp, color = LiteColors.text) }, labelRes = R.string.server_menu_share, onClick = onShare)
                 MenuRow(icon = { ShareLineIcon(size = 18.dp, color = LiteColors.text) }, labelRes = R.string.server_menu_share_full, onClick = onShareFull)
-                if (!profile.isPsiphon) {
-                    MenuRow(icon = { RefreshLineIcon(size = 18.dp, color = LiteColors.text) }, labelRes = R.string.server_menu_test, onClick = onTest)
-                }
+                MenuRow(icon = { RefreshLineIcon(size = 18.dp, color = LiteColors.text) }, labelRes = R.string.server_menu_test, onClick = onTest)
                 MenuRow(icon = { ChainLineIcon(size = 18.dp, color = LiteColors.text) }, labelRes = R.string.server_menu_move, onClick = onMove)
                 MenuRow(icon = { TrashLineIcon(size = 18.dp, color = LiteColors.error) }, labelRes = R.string.server_menu_delete, danger = true, onClick = onDelete)
             }
