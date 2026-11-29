@@ -21,5 +21,7 @@ internal fun SsEditor(ctx: EditorCtx) {
         value = f("method").ifEmpty { "aes-256-gcm" },
         onValueChange = { setF("method", it) }
     )
+    // 1.0.6 (PattNG P76): TCP user timeout (SS rides TCP here).
+    TcpUserTimeoutField(ctx)
     FinalMaskFields(ctx)
 }
