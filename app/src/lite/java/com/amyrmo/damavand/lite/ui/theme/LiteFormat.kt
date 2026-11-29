@@ -1,5 +1,9 @@
 package com.amyrmo.damavand.lite.ui.theme
 
+import androidx.compose.runtime.getValue
+import androidx.compose.runtime.mutableStateOf
+import androidx.compose.runtime.setValue
+
 /** Persian digits + one format everywhere (design spec §8.1). */
 object LiteFormat {
 
@@ -7,8 +11,12 @@ object LiteFormat {
      * 3.2.0: false in the English UI — digits and units stay Latin.
      * Set by [com.amyrmo.damavand.lite.LocaleHelper] when the locale
      * is applied; defaults to Persian (the app's first language).
+     *
+     * 1.0.7 (U-20): a plain var — Compose never observed it, so a
+     * language change without recreate mixed Latin and Persian
+     * digits. State now, so every reader recomposes on change.
      */
-    var persianDigits: Boolean = true
+    var persianDigits by mutableStateOf(true)
 
     private val LATIN_DIGITS = "0123456789"
     private val PERSIAN_DIGITS = "۰۱۲۳۴۵۶۷۸۹"
@@ -29,7 +37,9 @@ object LiteFormat {
     }
 
     private fun oneDecimal(value: Double): String {
-        val rounded = (value * 10).toLong() / 10.0
+        // 1.0.7 (U-20): the old (value * 10).toLong() TRUNCATED —
+        // 12.49 read "12.4". Round instead.
+        val rounded = kotlin.math.round(value * 10) / 10.0
         val s = if (rounded == rounded.toLong().toDouble()) {
             rounded.toLong().toString()
         } else {
@@ -70,6 +80,19 @@ object LiteFormat {
     /** Ping ms → "۸۱ ms" (integer). */
     fun formatPing(ms: Long): String = "${toPersian(ms.toString())} ms"
 
+    /**
+     * One ping quality rule for every chip (1.0.7, U-14): 0 good
+     * (<150 ms), 1 fair (≤300 ms), 2 poor. The Home chip, the
+     * Servers chip and the connection pill used three different
+     * thresholds before — the same 350 ms server read red in one
+     * place and grey in another.
+     */
+    fun pingLevel(ms: Long): Int = when {
+        ms < 150 -> 0
+        ms <= 300 -> 1
+        else -> 2
+    }
+
     /** Percent 0–100 — "۷۳٪" in Persian, "73%" in English. */
     fun formatPercent(percent: Int): String =
         "${toPersian(percent.toString())}${if (persianDigits) "٪" else "%"}"
@@ -91,7 +114,8 @@ object LiteFormat {
     fun formatRate(bytesPerSec: Long): Pair<String, String> {
         val mbps = bytesPerSec * 8.0 / 1_000_000.0
         val raw = if (mbps >= 1000) mbps / 1000 else mbps
-        val rounded = (raw * 10).toLong() / 10.0
+        // 1.0.7 (U-20): round, not truncate (same fix as oneDecimal).
+        val rounded = kotlin.math.round(raw * 10) / 10.0
         val value = if (rounded == rounded.toLong().toDouble()) rounded.toLong().toString()
         else String.format(java.util.Locale.US, "%.1f", rounded)
         val unit = if (mbps >= 1000) {
