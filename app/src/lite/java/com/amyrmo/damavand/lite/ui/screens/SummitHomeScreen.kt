@@ -794,9 +794,12 @@ fun PingChip(profile: Profile) {
     val (text, color) = when {
         profile.lastTestedAt == 0L -> "—" to LiteColors.textMuted
         profile.lastPingMs < 0 -> stringResource(R.string.ping_failed) to LiteColors.error
-        profile.lastPingMs < 150 -> LiteFormat.formatPing(profile.lastPingMs) to LiteColors.green
-        profile.lastPingMs <= 300 -> LiteFormat.formatPing(profile.lastPingMs) to LiteColors.textSecondary
-        else -> LiteFormat.formatPing(profile.lastPingMs) to LiteColors.error
+        // 1.0.7 (U-14): one ping rule everywhere (LiteFormat.pingLevel).
+        else -> LiteFormat.formatPing(profile.lastPingMs) to when (LiteFormat.pingLevel(profile.lastPingMs)) {
+            0 -> LiteColors.green
+            1 -> LiteColors.textSecondary
+            else -> LiteColors.error
+        }
     }
     Text(
         text = text,
