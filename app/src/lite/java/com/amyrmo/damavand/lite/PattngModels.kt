@@ -74,6 +74,12 @@ data class RoutingRule(
     val pattern: String,
     val action: String,
     val enabled: Boolean = true,
+    // 1.0.6 (PattNG P76, ruleset import): a rule imported from a
+    // ruleset with locked=true. Locked rules survive re-imports
+    // (an import never deletes or overwrites them) and the UI
+    // hides their delete button. Default false, so stored rules
+    // without the key load unchanged.
+    val locked: Boolean = false,
 )
 
 @Serializable
