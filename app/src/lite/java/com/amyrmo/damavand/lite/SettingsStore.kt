@@ -447,6 +447,14 @@ class SettingsStore(private val context: Context) {
             // 3.2.11 (PattNG full parity): IPv6 gates the WG IPv6
             // addresses + the tun's IPv6 side (CoreOutboundBuilder).
             ipv6Enabled = ipv6EnabledNow(),
+            // 1.0.4 (C-8): the two switches the snapshot used to drop —
+            // tun mode is Xray-tun (no HEV) and the local proxy switch.
+            // connectWinner still overrides both with the full rule
+            // (proxy-only / root / HEV), and realTest forces its own
+            // values, so this only makes the snapshot truthful for the
+            // callers that use it as-is (test-all, key renewal).
+            tunMode = !useHevNow(),
+            localProxyEnabled = localProxyNow(),
         )
     }
 }
