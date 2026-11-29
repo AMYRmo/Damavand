@@ -41,9 +41,15 @@ object StartIntent {
             selectedId.startsWith("chain:") -> {
                 val chain = repo.loadChains()
                     .firstOrNull { "chain:${it.id}" == selectedId } ?: return null
-                links = chain.memberIds.mapNotNull { id ->
-                    profiles.firstOrNull { it.id == id }?.link
+                // 1.0.6 (C-11): a missing member used to shorten the
+                // chain silently (mapNotNull) — traffic then took
+                // fewer hops than the user defined. Like
+                // XrayConfig.buildChain, refuse the whole chain when
+                // any hop cannot be resolved.
+                val resolved = chain.memberIds.map { id ->
+                    profiles.firstOrNull { it.id == id }?.link ?: return null
                 }
+                links = resolved
                 if (links.size < 2) return null
             }
             AutoSelectIds.isAuto(selectedId) -> {
