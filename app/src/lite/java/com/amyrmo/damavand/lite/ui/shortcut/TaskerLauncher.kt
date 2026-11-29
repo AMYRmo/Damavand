@@ -9,7 +9,6 @@ import com.amyrmo.damavand.lite.MainActivity
 import com.amyrmo.damavand.lite.ProfileRepository
 import com.amyrmo.damavand.lite.SettingsStore
 import com.amyrmo.damavand.lite.StartIntent
-import kotlinx.coroutines.runBlocking
 
 /**
  * Tasker + shortcuts (3.2.11, PattNG ui/shortcut): the Tasker plugin
@@ -36,18 +35,26 @@ object TaskerLauncher {
     const val TASKER_EXTRA_BUNDLE_GUID = "tasker_extra_bundle_guid"
     const val TASKER_DEFAULT_GUID = "Default"
 
-    fun isRunning(context: Context): Boolean {
-        val prefs = context.getSharedPreferences("lite_tile", Context.MODE_PRIVATE)
-        return prefs.getBoolean("connected", false) || prefs.getBoolean("connecting", false)
-    }
+    /**
+     * Whether the tunnel is up. The tile prefs ("lite_tile") used to
+     * be the only source — but a service that stops without updating
+     * them left Start doing nothing and Switch pointing the wrong
+     * way. The service's own broadcast flag is the truth now (1.0.7,
+     * U-18): the tunnel being up always implies a broadcast ran
+     * (startTunnel broadcasts), so a false flag means the tunnel is
+     * down — no prefs fallback, or the stale flags would win again.
+     */
+    fun isRunning(context: Context): Boolean = LiteVpnService.tunnelRunning
 
     /** Starts the profile [guid] names, or the selected one for a null or default guid; false when nothing starts. */
-    fun start(context: Context, guid: String?): Boolean {
+    // 1.0.7 (D-1): suspend — the DataStore reads used to runBlocking
+    // on the caller's thread (the Tasker receiver's ~10 s onReceive
+    // budget, and the shortcut activities' main thread).
+    suspend fun start(context: Context, guid: String?): Boolean {
         val store = SettingsStore(context)
         val repo = ProfileRepository(context)
-        val (rootMode, testUrl, killSwitch) = runBlocking {
+        val (rootMode, testUrl, killSwitch) =
             Triple(store.rootModeNow(), store.testUrlNow(), store.killSwitchNow())
-        }
         // No VPN permission yet → the app owns that flow (root mode needs none).
         if (!rootMode && VpnService.prepare(context) != null) {
             openApp(context)
@@ -78,7 +85,7 @@ object TaskerLauncher {
                 putExtra(LiteVpnService.EXTRA_KILL_SWITCH, killSwitch)
             }
         } else {
-            val selectedId = runBlocking { store.selectedProfileIdNow() }
+            val selectedId = store.selectedProfileIdNow()
             // 3.2.16 (#50): a selected chain/Auto entry connects as
             // itself instead of falling back to the fastest five.
             StartIntent.build(context, selectedId)
