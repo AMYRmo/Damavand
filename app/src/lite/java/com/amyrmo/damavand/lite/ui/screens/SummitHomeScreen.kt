@@ -218,9 +218,9 @@ fun SummitHomeScreen(
         val subscriptions by vm.subscriptions.collectAsState()
         val stripSub = when {
             selectedAutoId != null && autoGroupKey != null ->
-                subscriptions.firstOrNull { it.url == autoGroupKey }
+                subscriptions.firstOrNull { it.id == autoGroupKey }
             profile != null ->
-                subscriptions.firstOrNull { it.url == profile.subscriptionUrl }
+                subscriptions.firstOrNull { it.id == profile.subscriptionId }
             else -> null
         }?.takeIf { !it.isGroup }
         if (stripSub != null) {
