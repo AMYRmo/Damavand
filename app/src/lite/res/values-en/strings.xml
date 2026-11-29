@@ -353,6 +353,24 @@
     <string name="manual_finalmask_hint">Hand-written finalMask JSON — it replaces all generated masks (fragment, KCP header, salamander); empty means the generated masks.</string>
     <string name="manual_preshared_key">Pre-shared key</string>
     <string name="manual_reserved">Reserved</string>
+    <!-- 1.0.6 (PattNG P76) -->
+    <string name="manual_curve_preferences">Curve preferences</string>
+    <string name="manual_enable_session_resumption">TLS session resumption</string>
+    <string name="manual_tcp_user_timeout">TCP user timeout (ms)</string>
+    <string name="manual_obfs_type">Obfs type</string>
+    <string name="manual_min_packet_size">Min packet size</string>
+    <string name="manual_max_packet_size">Max packet size</string>
+    <string name="manual_fetch_pin">Fetch certificate pin</string>
+    <string name="manual_fetch_pin_ok">Certificate pin fetched</string>
+    <string name="manual_fetch_pin_fail">Could not fetch the certificate pin</string>
+    <string name="manual_fetch_pin_fetching">Fetching pin…</string>
+    <string name="manual_warp_private_key">WARP private key</string>
+    <string name="manual_warp_public_key">WARP public key</string>
+    <string name="manual_remote_dns">Remote DNS</string>
+    <string name="manual_request_headers">Request headers (JSON)</string>
+    <string name="manual_outbound_json">Outbound (JSON)</string>
+    <string name="manual_outbound_json_hint">A single outbound — not a full config, just one outbound; the “proxy” tag is added on save.</string>
+    <string name="manual_section_masque_warp">WARP</string>
     <string name="manual_json">Xray config (full JSON)</string>
     <string name="manual_json_hint">A full Xray config — it must have an outbound tagged “proxy” and a SOCKS inbound on the SOCKS port from Settings.</string>
     <string name="manual_invalid">Fill in the required fields</string>
@@ -503,6 +521,13 @@
     <string name="routing_empty">No rules — add one with the button below</string>
     <string name="routing_delete_title">Delete rule</string>
     <string name="routing_delete_body">Delete the “%1$s” rule?</string>
+    <string name="routing_ruleset_import">Import ruleset from URL</string>
+    <string name="routing_ruleset_url_hint">Ruleset URL (JSON)</string>
+    <string name="routing_ruleset_imported">%1$d rules added</string>
+    <string name="routing_ruleset_imported_targets">%1$d rules added; %2$d had a specific server target and go through the tunnel</string>
+    <string name="routing_ruleset_failed">Ruleset import failed — check the URL or your connection</string>
+    <string name="routing_ruleset_empty">No usable rules in this ruleset</string>
+    <string name="routing_rule_locked">Locked</string>
 
     <!-- 3.1.0 — PattNG: per-app proxy -->
     <string name="perapp_title">Proxy for apps</string>
@@ -732,6 +757,12 @@
     <string name="routing_preset_ads">Ads</string>
     <string name="profile_copy_suffix"> (copy)</string>
     <string name="chain_default_name">Chain %1$d</string>
+    <string name="chain_edit_members">Edit members</string>
+    <string name="chain_add_search">Search to add a server…</string>
+    <string name="chain_add_empty">No servers left to add</string>
+    <string name="chain_move_up">Move up</string>
+    <string name="chain_move_down">Move down</string>
+    <string name="chain_done">Done</string>
 
     <!-- 3.2.5 — day & night theme -->
     <string name="theme_title">Day &amp; night theme</string>
