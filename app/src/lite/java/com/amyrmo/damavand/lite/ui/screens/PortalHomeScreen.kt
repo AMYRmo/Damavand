@@ -3,7 +3,6 @@ package com.amyrmo.damavand.lite.ui.screens
 import android.content.ClipData
 import android.content.ClipboardManager
 import android.content.Context
-import android.widget.Toast
 import androidx.compose.animation.AnimatedContent
 import androidx.compose.animation.AnimatedVisibility
 import androidx.compose.animation.animateColorAsState
@@ -118,6 +117,7 @@ import androidx.graphics.shapes.RoundedPolygon
 import androidx.graphics.shapes.TransformResult
 import androidx.graphics.shapes.circle
 import androidx.graphics.shapes.star
+import com.amyrmo.damavand.lite.AppNotificationManager
 import com.amyrmo.damavand.lite.AutoSelectIds
 import com.amyrmo.damavand.lite.Chain
 import com.amyrmo.damavand.lite.Profile
@@ -549,11 +549,7 @@ fun PortalHomeScreen(
                                                     clip?.setPrimaryClip(
                                                         ClipData.newPlainText("proxy", localProxyAddress)
                                                     )
-                                                    Toast.makeText(
-                                                        context,
-                                                        context.getString(R.string.copied),
-                                                        Toast.LENGTH_SHORT,
-                                                    ).show()
+                                                    AppNotificationManager.show(context.getString(R.string.copied))
                                                 },
                                             contentAlignment = Alignment.Center,
                                         ) {
