@@ -62,6 +62,7 @@ object XrayController {
 
     /** Starts the core. [tunFd] is the VPN interface fd for Xray-tun
      * mode (3.2.9, PattNG's useHevTun=false); 0 means the HEV bridge. */
+    @Synchronized
     fun start(configJson: String, tunFd: Int = 0): Boolean {
         val c = ready() ?: return false
         if (c.isRunning) stopQuietly(c)
@@ -77,6 +78,7 @@ object XrayController {
         }
     }
 
+    @Synchronized
     fun stop() {
         controller?.takeIf { runCatching { it.isRunning }.getOrDefault(false) }?.let { stopQuietly(it) }
     }
