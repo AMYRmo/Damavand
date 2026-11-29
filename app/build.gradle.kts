@@ -132,6 +132,9 @@ dependencies {
     implementation("io.coil-kt.coil3:coil-svg:3.0.4")
     // 3.1.0 (PattNG): QR codes for sharing a profile (pure Java, no Android dep).
     implementation("com.google.zxing:core:3.5.3")
+    // 1.0.11 (ZedSecure SubscriptionsSheet): drag reorder of the
+    // subscription list (sh.calvin.reorderable 3.1.0, same version).
+    implementation("sh.calvin.reorderable:reorderable:3.1.0")
     // 3.2.0 (PattNG): QR scan import (CameraX + ML Kit, Play Services variant).
     implementation("androidx.camera:camera-camera2:1.3.4")
     implementation("androidx.camera:camera-lifecycle:1.3.4")
