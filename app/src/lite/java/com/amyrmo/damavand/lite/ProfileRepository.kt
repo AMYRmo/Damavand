@@ -7,6 +7,7 @@ import com.amyrmo.damavand.lite.aether.AetherSettings
 import kotlinx.serialization.decodeFromString
 import kotlinx.serialization.encodeToString
 import kotlinx.serialization.json.Json
+import org.json.JSONObject
 import java.io.File
 
 /**
@@ -340,6 +341,22 @@ class ProfileRepository(private val context: Context) {
     fun deleteChain(id: String) {
         synchronized(fileLock) {
             saveChains(loadChains().filter { it.id != id })
+        }
+    }
+
+    /**
+     * Replace a chain's members (1.0.6, PattNG P76 chain detail
+     * editor): the caller owns the order. A list shorter than two
+     * members is refused here — the VM deletes the chain instead
+     * (same rule as pruneChains).
+     */
+    fun updateChain(id: String, memberIds: List<String>): Boolean {
+        if (memberIds.size < 2) return false
+        synchronized(fileLock) {
+            val chains = loadChains()
+            if (chains.none { it.id == id }) return false
+            saveChains(chains.map { if (it.id == id) it.copy(memberIds = memberIds) else it })
+            return true
         }
     }
 
@@ -736,7 +753,7 @@ class ProfileRepository(private val context: Context) {
                 if (scheme !in setOf(
                         "vless", "vmess", "trojan", "ss",
                         "socks", "http", "hysteria2", "wg", "custom",
-                        "aether"
+                        "aether", "masque", "custom-outbound"
                     )
                 ) skippedUnsupported++
                 continue
@@ -748,7 +765,17 @@ class ProfileRepository(private val context: Context) {
                     it
                 }
             }.trim()
-            val name = remark.ifEmpty { "${parsed.addr}:${parsed.port}" }
+            val name = remark.ifEmpty {
+                // 1.0.6 (PattNG P76): a custom outbound has no
+                // address/port — name it after its protocol instead
+                // of the meaningless ":0" fallback.
+                if (parsed.proto == "custom-outbound") {
+                    runCatching { JSONObject(parsed.customOutboundJson).optString("protocol") }
+                        .getOrNull()?.takeIf { it.isNotEmpty() } ?: "custom"
+                } else {
+                    "${parsed.addr}:${parsed.port}"
+                }
+            }
             out.add(
                 Profile(
                     id = Profile.idFor(line),
@@ -774,6 +801,24 @@ class ProfileRepository(private val context: Context) {
      * [FetchResult.SingleLinkInvalid] when nothing at all parsed.
      */
     fun addSingleLinks(text: String): FetchResult {
+        // 1.0.6 (PattNG P76, CustomOutboundFmt): a pasted JSON object
+        // holding ONE outbound — {"protocol": ...} with no "outbounds"
+        // key — is a custom outbound, not a share link. (A string with
+        // inbounds+outbounds+routing is a whole config, "custom://",
+        // and goes through the normal link path below.)
+        val trimmed = text.trim()
+        if (trimmed.startsWith("{") && trimmed.contains("\"protocol\"") &&
+            !trimmed.contains("\"outbounds\"")
+        ) {
+            val valid = runCatching { JSONObject(trimmed) }.isSuccess
+            if (valid) {
+                val link = "custom-outbound://" + Base64.encodeToString(
+                    trimmed.toByteArray(Charsets.UTF_8),
+                    Base64.URL_SAFE or Base64.NO_WRAP
+                )
+                return addSingleLinks(link)
+            }
+        }
         val (profiles, skipped) = parseLinks(text, "")
         if (profiles.isEmpty()) return FetchResult.SingleLinkInvalid
         synchronized(fileLock) {
