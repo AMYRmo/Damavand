@@ -19,6 +19,12 @@ object RootManager {
     @Volatile
     private var cached: Boolean? = null
 
+    /** 1.0.7 (A-11): when the negative answer was cached, so a stale "no root" expires. */
+    private var cachedAtMs = 0L
+
+    /** A cached "no root" lives only this long — the user may root the phone and retry. */
+    private val negativeCacheMs = 60_000L
+
     /** Last known result without probing. Defaults to false when never probed. */
     fun cachedRoot(): Boolean = cached ?: false
 
@@ -27,9 +33,18 @@ object RootManager {
      * May block while `su` is spawned; avoid calling on the main thread before a probe.
      */
     fun isRootAvailable(forceRefresh: Boolean = false): Boolean {
-        if (!forceRefresh) cached?.let { return it }
+        if (!forceRefresh) {
+            val previous = cached
+            if (previous != null) {
+                // 1.0.7 (A-11): a positive answer is stable, but a
+                // negative one is not — the user may root the phone
+                // and retry. Re-probe after a minute.
+                if (previous || System.currentTimeMillis() - cachedAtMs < negativeCacheMs) return previous
+            }
+        }
         val result = probe()
         cached = result
+        cachedAtMs = System.currentTimeMillis()
         return result
     }
 
@@ -37,6 +52,7 @@ object RootManager {
     suspend fun refresh(): Boolean = withContext(Dispatchers.IO) {
         val result = probe()
         cached = result
+        cachedAtMs = System.currentTimeMillis()
         result
     }
 
@@ -47,7 +63,11 @@ object RootManager {
                 AppLog.w(TAG, "RootManager: su probe timed out")
                 return false
             }
-            val isRoot = result.code == 0 && result.output.lineSequence().filter { it.isNotBlank() }.lastOrNull()?.trim() == "0"
+            // 1.0.7 (A-11): the old test demanded the LAST non-blank
+            // line be exactly "0" — a banner or warning after the `id`
+            // output (common on su builds) falsely reported "no root".
+            // Any exact "0" line is root.
+            val isRoot = result.code == 0 && result.output.lineSequence().any { it.trim() == "0" }
             AppLog.i(TAG, "RootManager: root available = $isRoot")
             isRoot
         } catch (e: Exception) {
