@@ -45,7 +45,7 @@ internal object RootProcessRunner {
                 if (!process.waitFor(2, TimeUnit.SECONDS)) {
                     process.destroyForcibly()
                     if (!process.waitFor(2, TimeUnit.SECONDS)) {
-                        android.util.Log.w("RootProcessRunner", "process survived SIGKILL (pid ${process.pid()})")
+                        android.util.Log.w("RootProcessRunner", "process survived SIGKILL")
                     }
                 }
             }
