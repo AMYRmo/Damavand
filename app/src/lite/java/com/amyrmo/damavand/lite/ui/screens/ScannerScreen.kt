@@ -101,6 +101,16 @@ fun ScannerScreen(vm: LiteViewModel, onBack: () -> Unit) {
                 AppNotificationManager.show(context.getString(R.string.qr_added))
                 onBack()
             }
+            // 1.0.11 (§8): the scanned sub was saved first and the
+            // fetch failed on the network — the empty sub stays, so
+            // the scan still counts as done.
+            is LiteViewModel.SubImportState.SavedUnreachable -> {
+                vm.resetSubImport()
+                AppNotificationManager.show(
+                    context.getString(R.string.subs_saved_unreachable, st.name)
+                )
+                onBack()
+            }
             is LiteViewModel.SubImportState.Failed -> {
                 vm.resetSubImport()
                 AppNotificationManager.show(context.getString(st.resId))
