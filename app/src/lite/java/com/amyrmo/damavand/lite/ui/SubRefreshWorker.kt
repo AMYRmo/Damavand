@@ -10,8 +10,11 @@ import java.io.IOException
  * 1.0.9 (ZedSecure `SubscriptionAutoUpdate.runDue`): only the
  * subscriptions that are DUE refresh — a sub whose interval has not
  * elapsed is skipped, instead of every sub re-fetching on every
- * tick. The period itself follows the global update interval
- * (LiteViewModel.scheduleSubRefresh). */
+ * tick. 1.0.11 (§7a): the period itself follows the minimum interval
+ * across enabled subs (LiteViewModel.resyncSubRefresh). The worker
+ * cannot run the post-update auto-actions itself (no ViewModel), so
+ * a refresh that added servers leaves the `subActionsPending` flag
+ * (§7c) — the next app-alive moment runs them. */
 class SubRefreshWorker(appContext: Context, params: WorkerParameters) :
     CoroutineWorker(appContext, params) {
 
@@ -30,6 +33,15 @@ class SubRefreshWorker(appContext: Context, params: WorkerParameters) :
                     .subUpdateIntervalHoursNow()
             }.getOrDefault(12)
             val result = repo.refreshAllDetailed(onlyDue = true, globalHours = interval)
+            // 1.0.11 (§7c): servers arrived while the app was dead —
+            // the auto-test/sort/remove runs at the next app-alive
+            // moment, from the flag.
+            if (result.added > 0) {
+                runCatching {
+                    com.amyrmo.damavand.lite.SettingsStore(applicationContext)
+                        .setSubActionsPending(true)
+                }
+            }
             val tried = result.perSub.values
             // A 4xx is the server saying no — retrying will not fix it.
             val transient = { r: ProfileRepository.FetchResult ->
