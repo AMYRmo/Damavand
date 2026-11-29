@@ -6,7 +6,6 @@ import android.content.Intent
 import android.graphics.drawable.Icon
 import android.net.Uri
 import android.os.Build
-import android.widget.Toast
 import androidx.compose.foundation.ScrollState
 import androidx.compose.foundation.background
 import androidx.compose.foundation.border
@@ -29,6 +28,7 @@ import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.foundation.text.selection.SelectionContainer
 import androidx.compose.foundation.verticalScroll
 import androidx.compose.material3.AlertDialog
+import androidx.compose.material3.CircularProgressIndicator
 import androidx.compose.material3.OutlinedTextField
 import androidx.compose.material3.OutlinedTextFieldDefaults
 import androidx.compose.material3.Switch
@@ -55,6 +55,7 @@ import androidx.compose.ui.text.style.TextAlign
 import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
+import com.amyrmo.damavand.lite.AppNotificationManager
 import com.amyrmo.damavand.lite.BuildConfig
 import com.amyrmo.damavand.lite.GeoDownloader
 import com.amyrmo.damavand.lite.HOME_DESIGN_DAMAVAND
@@ -91,6 +92,9 @@ fun SettingsScreen(
     val batterySaver by vm.batterySaver.collectAsState(initial = true)
     val subAutoUpdate by vm.subAutoUpdate.collectAsState(initial = true)
     val geoState by vm.geoState.collectAsState()
+    // 1.0.6 (PattNG P76, 0a55a90f): which asset is downloading from
+    // its URL right now, for the row spinner.
+    val downloadingAsset by vm.downloadingAsset.collectAsState()
     // 3.2.11 (PattNG UserAssetUrlActivity): the URL each asset downloads from.
     val assetGeoipUrl by vm.assetGeoipUrl.collectAsState(initial = "")
     val assetGeositeUrl by vm.assetGeositeUrl.collectAsState(initial = "")
@@ -363,11 +367,7 @@ fun SettingsScreen(
                 checked = rootMode,
                 onCheckedChange = { v ->
                     vm.setRootMode(v) {
-                        Toast.makeText(
-                            context,
-                            context.getString(R.string.toast_root_required),
-                            Toast.LENGTH_SHORT
-                        ).show()
+                        AppNotificationManager.show(context.getString(R.string.toast_root_required))
                     }
                 }
             )
@@ -565,18 +565,21 @@ fun SettingsScreen(
             AssetUrlRow(
                 title = "geoip.dat",
                 url = assetGeoipUrl.ifBlank { vm.defaultAssetUrl("geoip") },
+                downloading = downloadingAsset == "geoip",
                 onClick = { assetUrlKind = "geoip" }
             )
             GroupDivider()
             AssetUrlRow(
                 title = "geosite.dat",
                 url = assetGeositeUrl.ifBlank { vm.defaultAssetUrl("geosite") },
+                downloading = downloadingAsset == "geosite",
                 onClick = { assetUrlKind = "geosite" }
             )
             GroupDivider()
             AssetUrlRow(
                 title = "psiphon_servers.dat",
                 url = assetPsiphonUrl.ifBlank { vm.defaultAssetUrl("psiphon") },
+                downloading = downloadingAsset == "psiphon",
                 onClick = { assetUrlKind = "psiphon" }
             )
             // 3.2.0 (PattNG): core / mux / DNS details.
@@ -817,14 +820,10 @@ fun SettingsScreen(
                                     R.string.quick_settings_tile_already
                                 else -> R.string.quick_settings_tile_not_added
                             }
-                            Toast.makeText(context, context.getString(msgRes), Toast.LENGTH_SHORT).show()
+                            AppNotificationManager.show(context.getString(msgRes))
                         }
                     } else {
-                        Toast.makeText(
-                            context,
-                            context.getString(R.string.quick_settings_tile_old_android),
-                            Toast.LENGTH_SHORT
-                        ).show()
+                        AppNotificationManager.show(context.getString(R.string.quick_settings_tile_old_android))
                     }
                 }
             )
@@ -995,7 +994,7 @@ fun SettingsScreen(
                     // 1.0.1.2 (#107): the SOCKS inbound and the Aether
                     // listener must not share a port — refuse and say why.
                     if (v.toIntOrNull() != null && v.toIntOrNull() == aetherListenPort.toIntOrNull()) {
-                        Toast.makeText(context, R.string.aether_port_clash, Toast.LENGTH_SHORT).show()
+                        AppNotificationManager.show(context.getString(R.string.aether_port_clash))
                     } else {
                         vm.setSocksPort(v)
                     }
@@ -1023,7 +1022,7 @@ fun SettingsScreen(
                     // 1.0.1.2 (#107): the Aether listener and the SOCKS
                     // inbound must not share a port — refuse and say why.
                     if (v.toIntOrNull() != null && v.toIntOrNull() == socksPort.toIntOrNull()) {
-                        Toast.makeText(context, R.string.aether_port_clash, Toast.LENGTH_SHORT).show()
+                        AppNotificationManager.show(context.getString(R.string.aether_port_clash))
                     } else {
                         vm.setAetherListenPort(v)
                     }
@@ -1128,13 +1127,11 @@ fun SettingsScreen(
             onDownload = { url ->
                 vm.setAssetUrl(assetKind, url)
                 vm.downloadAssetUrl(assetKind, url) { ok ->
-                    Toast.makeText(
-                        context,
+                    AppNotificationManager.show(
                         context.getString(
                             if (ok) R.string.asset_url_downloaded else R.string.asset_url_failed
-                        ),
-                        Toast.LENGTH_SHORT
-                    ).show()
+                        )
+                    )
                 }
                 assetUrlKind = null
             }
@@ -1811,7 +1808,7 @@ private fun GeoRow(
 
 /** One asset file with the URL it downloads from; tap to change the URL or download it now. */
 @Composable
-private fun AssetUrlRow(title: String, url: String, onClick: () -> Unit) {
+private fun AssetUrlRow(title: String, url: String, downloading: Boolean, onClick: () -> Unit) {
     Row(
         modifier = Modifier
             .fillMaxWidth()
@@ -1835,6 +1832,16 @@ private fun AssetUrlRow(title: String, url: String, onClick: () -> Unit) {
                 fontFamily = Vazirmatn,
                 maxLines = 1,
                 overflow = TextOverflow.Ellipsis
+            )
+        }
+        // 1.0.6 (PattNG P76, 0a55a90f): spinner while this asset
+        // downloads from its URL.
+        if (downloading) {
+            Spacer(Modifier.width(12.dp))
+            CircularProgressIndicator(
+                modifier = Modifier.size(20.dp),
+                color = LiteColors.accent,
+                strokeWidth = 2.dp
             )
         }
     }
