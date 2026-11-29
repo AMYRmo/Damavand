@@ -18,6 +18,7 @@ import androidx.work.NetworkType
 import androidx.work.PeriodicWorkRequestBuilder
 import androidx.work.WorkManager
 import com.amyrmo.damavand.lite.AppLog
+import com.amyrmo.damavand.lite.AppNotificationManager
 import com.amyrmo.damavand.lite.AutoSelect
 import com.amyrmo.damavand.lite.AutoSelectIds
 import com.amyrmo.damavand.lite.aether.AetherArgs
@@ -41,6 +42,7 @@ import com.amyrmo.damavand.lite.Chain
 import com.amyrmo.damavand.lite.ProfileRepository
 import com.amyrmo.damavand.lite.R
 import com.amyrmo.damavand.lite.RoutingRule
+import com.amyrmo.damavand.lite.SubscriptionPreset
 import com.amyrmo.damavand.lite.RoutingStore
 import com.amyrmo.damavand.lite.RulesetImporter
 import com.amyrmo.damavand.lite.SettingsStore
@@ -1445,11 +1447,11 @@ class LiteViewModel(app: Application) : AndroidViewModel(app) {
 
     // ---- subscriptions ----
 
-    fun addSubscription(url: String) {
+    fun addSubscription(url: String, name: String = "", userAgent: String? = null) {
         if (_subImport.value == SubImportState.Adding) return
         _subImport.value = SubImportState.Adding
         viewModelScope.launch(Dispatchers.IO) {
-            val result = repo.addSubscription(url)
+            val result = repo.addSubscription(url, name, userAgent)
             withContext(Dispatchers.Main) {
                 _subImport.value = when (result) {
                     is ProfileRepository.FetchResult.Ok -> SubImportState.Added
@@ -1721,30 +1723,40 @@ class LiteViewModel(app: Application) : AndroidViewModel(app) {
     fun refreshAllSubscriptions() {
         viewModelScope.launch(Dispatchers.IO) {
             val result = repo.refreshAllDetailed()
-            result.perSub.forEach { (url, fetch) -> recordSubResult(url, fetch) }
+            result.perSub.forEach { (id, fetch) -> recordSubResult(id, fetch) }
             withContext(Dispatchers.Main) {
                 refreshProfiles()
                 refreshSubscriptions()
                 runSubscriptionAutoActions()
             }
+            // 1.0.9 (ZedSecure `subs_updated`): a manual update-all
+            // reports how many servers it brought in — and says so
+            // plainly when every subscription failed.
+            if (result.added > 0) {
+                AppNotificationManager.show(
+                    context.getString(R.string.subs_updated, result.added)
+                )
+            } else if (result.perSub.values.any { it !is ProfileRepository.FetchResult.Ok }) {
+                AppNotificationManager.show(context.getString(R.string.subs_failed))
+            }
         }
     }
 
-    /** Re-fetch ONE subscription from the network. */
+    /** Re-fetch ONE subscription from the network (by id). */
     // 3.2.21 (Damavand BentoProviderCard): the set of subscription
-    // URLs currently updating — the card shows a spinner instead of
+    // ids currently updating — the card shows a spinner instead of
     // the sync button for those.
     private val _updatingSubs = MutableStateFlow<Set<String>>(emptySet())
     val updatingSubs: StateFlow<Set<String>> = _updatingSubs.asStateFlow()
 
-    // 1.0.1.2 (#98): the last refresh failure per subscription URL
+    // 1.0.1.2 (#98): the last refresh failure per subscription id
     // (string resource id) — the card shows it until the next
     // successful refresh. A failed refresh used to be completely
     // silent: the spinner stopped and nothing had changed.
     private val _subErrors = MutableStateFlow<Map<String, SubError>>(emptyMap())
     val subErrors: StateFlow<Map<String, SubError>> = _subErrors.asStateFlow()
 
-    private fun recordSubResult(url: String, result: ProfileRepository.FetchResult) {
+    private fun recordSubResult(id: String, result: ProfileRepository.FetchResult) {
         val err = when (result) {
             is ProfileRepository.FetchResult.Ok -> null
             ProfileRepository.FetchResult.NetworkError -> SubError(R.string.sub_import_failed_network)
@@ -1753,17 +1765,29 @@ class LiteViewModel(app: Application) : AndroidViewModel(app) {
             ProfileRepository.FetchResult.SingleLinkInvalid -> SubError(R.string.sub_import_failed_single)
         }
         _subErrors.update { cur ->
-            if (err == null) cur - url else cur + (url to err)
+            if (err == null) cur - id else cur + (id to err)
         }
     }
 
-    fun updateSubscription(url: String) {
+    fun updateSubscription(id: String) {
         viewModelScope.launch(Dispatchers.IO) {
-            _updatingSubs.update { it + url }
+            _updatingSubs.update { it + id }
             try {
-                recordSubResult(url, repo.refreshOne(url))
+                val result = repo.refreshOne(id)
+                recordSubResult(id, result)
+                // 1.0.9 (ZedSecure): a manual refresh reports the
+                // stored count — except for groups, which have no
+                // servers to fetch and no count to report.
+                if (result is ProfileRepository.FetchResult.Ok) {
+                    val sub = _subscriptions.value.firstOrNull { it.id == id }
+                    if (sub?.isGroup != true) {
+                        AppNotificationManager.show(
+                            context.getString(R.string.subs_updated, result.profiles.size)
+                        )
+                    }
+                }
             } finally {
-                _updatingSubs.update { it - url }
+                _updatingSubs.update { it - id }
             }
             withContext(Dispatchers.Main) {
                 refreshProfiles()
@@ -1805,22 +1829,71 @@ class LiteViewModel(app: Application) : AndroidViewModel(app) {
         }
     }
 
-    fun renameSubscription(url: String, name: String) {
+    fun renameSubscription(id: String, name: String) {
         viewModelScope.launch(Dispatchers.IO) {
-            repo.renameSubscription(url, name)
+            repo.renameSubscription(id, name)
             withContext(Dispatchers.Main) { refreshSubscriptions() }
         }
     }
 
-    fun setSubscriptionAutoUpdate(url: String, autoUpdate: Boolean) {
+    fun setSubscriptionAutoUpdate(id: String, autoUpdate: Boolean) {
         viewModelScope.launch(Dispatchers.IO) {
-            repo.setSubscriptionAutoUpdate(url, autoUpdate)
+            repo.setSubscriptionAutoUpdate(id, autoUpdate)
             withContext(Dispatchers.Main) { refreshSubscriptions() }
+        }
+    }
+
+    /**
+     * Edit a subscription (1.0.9, ZedSecure `editSubscription`):
+     * name, User-Agent, URL and preset. When the preset changed, the
+     * subscription is re-fetched right away — the preset applies to
+     * every link on every update.
+     */
+    fun editSubscription(
+        id: String,
+        name: String,
+        userAgent: String?,
+        url: String,
+        preset: SubscriptionPreset,
+    ) {
+        viewModelScope.launch(Dispatchers.IO) {
+            val presetChanged = repo.editSubscription(id, name, userAgent, url, preset)
+            withContext(Dispatchers.Main) {
+                refreshProfiles()
+                refreshSubscriptions()
+            }
+            if (presetChanged) updateSubscription(id)
+        }
+    }
+
+    /** Reorder the subscription list (1.0.9). */
+    fun moveSubscription(fromId: String, toId: String) {
+        viewModelScope.launch(Dispatchers.IO) {
+            repo.moveSubscription(fromId, toId)
+            withContext(Dispatchers.Main) { refreshSubscriptions() }
+        }
+    }
+
+    /** Create a manual group (1.0.9, ZedSecure `addGroup`). */
+    fun addGroup(name: String) {
+        viewModelScope.launch(Dispatchers.IO) {
+            repo.addGroup(name)
+            withContext(Dispatchers.Main) { refreshSubscriptions() }
+        }
+    }
+
+    /** Move profiles into a group (or back to Manual with ""). */
+    fun moveToGroup(profileIds: Set<String>, groupUrl: String) {
+        viewModelScope.launch(Dispatchers.IO) {
+            repo.moveToGroup(profileIds, groupUrl)
+            withContext(Dispatchers.Main) { refreshProfiles() }
         }
     }
 
     /** Delete a subscription and every profile that came from it. */
-    fun deleteSubscription(url: String) {
+    fun deleteSubscription(id: String) {
+        val sub = _subscriptions.value.firstOrNull { it.id == id } ?: return
+        val url = sub.url
         val isActive = _connection.value.state == ConnState.CONNECTED ||
             _connection.value.state == ConnState.CONNECTING
         val selected = _selectedId.value
@@ -1831,7 +1904,7 @@ class LiteViewModel(app: Application) : AndroidViewModel(app) {
             // tunnel must be down before its subscription goes.
             if (isActive && selectedIsGone) disconnectAndWait()
             withContext(Dispatchers.IO) {
-                repo.deleteSubscription(url)
+                repo.removeSubscription(id)
                 withContext(Dispatchers.Main) {
                     refreshProfiles()
                     refreshChains()
@@ -2311,11 +2384,17 @@ class LiteViewModel(app: Application) : AndroidViewModel(app) {
     fun setHevLogLevel(v: String) = viewModelScope.launch { settings.setHevLogLevel(v) }
     fun setHevRwTimeout(v: String) = viewModelScope.launch { settings.setHevRwTimeout(v) }
 
-    private fun scheduleSubRefresh() {
+    private suspend fun scheduleSubRefresh() {
         // WorkManager.getInstance() throws if the startup initializer did
         // not run; never let that kill the launch.
+        // 1.0.9 (ZedSecure `SubscriptionUpdateScheduler`): the period
+        // follows the global update interval (default 12 h) and is
+        // re-enqueued (REPLACE) when the setting changes; the worker
+        // itself refreshes only the subscriptions that are due.
         runCatching {
-            val request = PeriodicWorkRequestBuilder<SubRefreshWorker>(12, TimeUnit.HOURS)
+            val hours = runCatching { settings.subUpdateIntervalHoursNow() }.getOrDefault(12)
+                .coerceIn(1, 168).toLong()
+            val request = PeriodicWorkRequestBuilder<SubRefreshWorker>(hours, TimeUnit.HOURS)
                 .setConstraints(
                     Constraints.Builder()
                         .setRequiredNetworkType(NetworkType.UNMETERED)
@@ -2323,8 +2402,17 @@ class LiteViewModel(app: Application) : AndroidViewModel(app) {
                 )
                 .build()
             WorkManager.getInstance(context).enqueueUniquePeriodicWork(
-                "lite-sub-refresh", ExistingPeriodicWorkPolicy.KEEP, request
+                "lite-sub-refresh", ExistingPeriodicWorkPolicy.REPLACE, request
             )
+        }
+    }
+
+    /** Change the global subscription update interval (1.0.9) and
+     * re-schedule the background refresh to match. */
+    fun setSubUpdateIntervalHours(v: Int) {
+        viewModelScope.launch {
+            settings.setSubUpdateIntervalHours(v)
+            scheduleSubRefresh()
         }
     }
 
