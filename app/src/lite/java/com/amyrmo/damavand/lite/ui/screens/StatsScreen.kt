@@ -74,11 +74,18 @@ fun StatsScreen(vm: LiteViewModel, connection: ConnectionUiState, scrollState: S
     // the service records usage every 10 s, but nothing reloaded the
     // VM's snapshot, so the per-server rows froze at the values from
     // when the tab opened (and stayed stale after a disconnect too).
-    androidx.compose.runtime.LaunchedEffect(Unit) {
-        vm.refreshUsage()
-        while (true) {
-            kotlinx.coroutines.delay(10_000)
+    // 1.0.7 (U-19): the old LaunchedEffect(Unit) loop ran as long as
+    // the tab was composed — including with the app in the
+    // background. repeatOnLifecycle(RESUMED) pauses it when the app
+    // leaves the foreground and restarts it on return.
+    val lifecycleOwner = androidx.lifecycle.compose.LocalLifecycleOwner.current
+    androidx.compose.runtime.LaunchedEffect(lifecycleOwner) {
+        lifecycleOwner.lifecycle.repeatOnLifecycle(androidx.lifecycle.Lifecycle.State.RESUMED) {
             vm.refreshUsage()
+            while (true) {
+                kotlinx.coroutines.delay(10_000)
+                vm.refreshUsage()
+            }
         }
     }
 
@@ -519,7 +526,10 @@ private fun DownloadChart(
         val peak = max(1.0, values.max())
         val n = values.size
         fun point(i: Int): Offset {
-            val x = if (n <= 1) 0f else (i.toFloat() / 59f) * w
+            // 1.0.7 (U-15): the x-axis spans the samples actually
+            // present — the old /59 stretched 5 samples over a
+            // "60 seconds" axis and lied about the time.
+            val x = if (n <= 1) 0f else (i.toFloat() / (n - 1).toFloat()) * w
             val y = (1f - (values[i] / peak).toFloat()) * h
             return Offset(x, y)
         }
