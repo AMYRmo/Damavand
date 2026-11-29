@@ -18,6 +18,7 @@ import androidx.compose.material3.OutlinedTextFieldDefaults
 import androidx.compose.material3.Switch
 import androidx.compose.material3.SwitchDefaults
 import androidx.compose.material3.Text
+import androidx.compose.material3.TextButton
 import androidx.compose.runtime.Composable
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
@@ -53,6 +54,13 @@ internal data class EditorCtx(
     val onShowAdvanced: (Boolean) -> Unit,
     val showFinalMask: Boolean,
     val onShowFinalMask: (Boolean) -> Unit,
+    // 1.0.6 (PattNG P76): the protocol being edited — the TCP user
+    // timeout field needs it (the rule is per-protocol).
+    val proto: String = "",
+    // 1.0.6 (PattNG P76): cert-pin fetch (Hysteria2 editor only).
+    // The dialog wires it; null means no fetch action.
+    val onFetchPin: (() -> Unit)? = null,
+    val fetchingPin: Boolean = false,
 )
 
 /**
@@ -159,33 +167,70 @@ internal fun ManualField(
 internal fun TlsFields(
     security: String,
     f: (String) -> String,
-    setF: (String, String) -> Unit
+    setF: (String, String) -> Unit,
+    // 1.0.6 (PattNG P76, MASQUE): fingerprint + cipher suites are
+    // dropped on h3 (Go crypto/tls takes neither), and MASQUE never
+    // shows allow-insecure. Defaults keep every other caller as-is.
+    showFingerprint: Boolean = true,
+    showCipherSuites: Boolean = true,
+    showAllowInsecure: Boolean = true,
+    // 1.0.6 (PattNG P76, MASQUE): the MASQUE editor picks ALPN
+    // with its own h3/h2 chips, so the free-text field is hidden.
+    showAlpn: Boolean = true,
+    // 1.0.6 (PattNG P76, pin fetch): when the caller offers it,
+    // a button next to the pin field fetches the leaf SHA-256
+    // with a TLS handshake (CertPinFetcher). Only MASQUE wires it
+    // here — Hysteria2 has its own button in its ECH section.
+    onFetchPin: (() -> Unit)? = null,
+    fetchingPin: Boolean = false,
 ) {
     if (security == "none") return
-    ManualCycleRow(
-        labelRes = R.string.manual_fingerprint,
-        options = listOf(
-            "", "chrome", "firefox", "safari", "ios", "android",
-            "edge", "qq", "random", "randomized"
-        ),
-        selected = f("fp"),
-        onSelect = { setF("fp", it) }
-    )
+    if (showFingerprint) {
+        ManualCycleRow(
+            labelRes = R.string.manual_fingerprint,
+            options = listOf(
+                "", "chrome", "firefox", "safari", "ios", "android",
+                "edge", "qq", "random", "randomized"
+            ),
+            selected = f("fp"),
+            onSelect = { setF("fp", it) }
+        )
+    }
     if (security == "tls") {
+        if (showAllowInsecure) {
+            ManualSwitchRow(
+                labelRes = R.string.manual_allow_insecure,
+                checked = f("allowInsecure") == "1",
+                onChange = { setF("allowInsecure", if (it) "1" else "0") }
+            )
+        }
+        if (showAlpn) {
+            ManualField(
+                labelRes = R.string.manual_alpn,
+                value = f("alpn"),
+                onValueChange = { setF("alpn", it) }
+            )
+        }
+        if (showCipherSuites) {
+            ManualField(
+                labelRes = R.string.manual_cipher_suites,
+                value = f("cs"),
+                onValueChange = { setF("cs", it) }
+            )
+        }
+        // 1.0.6 (PattNG P76, 1cc8e433): curve preferences (the
+        // fork only honours them with fingerprint "unsafe") +
+        // session resumption (emitted only when on).
+        ManualCycleRow(
+            labelRes = R.string.manual_curve_preferences,
+            options = listOf("", "X25519MLKEM768", "X25519", "X25519MLKEM768,X25519"),
+            selected = f("cp"),
+            onSelect = { setF("cp", it) }
+        )
         ManualSwitchRow(
-            labelRes = R.string.manual_allow_insecure,
-            checked = f("allowInsecure") == "1",
-            onChange = { setF("allowInsecure", if (it) "1" else "0") }
-        )
-        ManualField(
-            labelRes = R.string.manual_alpn,
-            value = f("alpn"),
-            onValueChange = { setF("alpn", it) }
-        )
-        ManualField(
-            labelRes = R.string.manual_cipher_suites,
-            value = f("cs"),
-            onValueChange = { setF("cs", it) }
+            labelRes = R.string.manual_enable_session_resumption,
+            checked = f("esr") == "1",
+            onChange = { setF("esr", if (it) "1" else "0") }
         )
         // 3.2.9 (PattNG, the rest): ECH config list + the outbound
         // the ECH query goes through (raw JSON), verify peer cert by
@@ -210,6 +255,22 @@ internal fun TlsFields(
             value = f("pcs"),
             onValueChange = { setF("pcs", it) }
         )
+        onFetchPin?.let { fetchPin ->
+            TextButton(
+                onClick = fetchPin,
+                enabled = !fetchingPin
+            ) {
+                Text(
+                    text = stringResource(
+                        if (fetchingPin) R.string.manual_fetch_pin_fetching
+                        else R.string.manual_fetch_pin
+                    ),
+                    fontSize = 13.sp,
+                    color = LiteColors.accent,
+                    fontFamily = Vazirmatn
+                )
+            }
+        }
     }
     if (security == "reality") {
         ManualField(
@@ -405,6 +466,9 @@ internal object FinalMaskPresets {
             val items = List(24) { """{"rand": "1200-1230", "delay": "10"}""" }.joinToString(", ")
             return """{"udp": [{"type": "noise", "settings": {"reset": "28", "noise": [$items]}}]}"""
         }
+    // 1.0.6 (PattNG P76, 0e976924): the "merge" preset.
+    const val MERGE =
+        """{"tcp": [{"type": "merge", "settings": {"times": 100, "delayMs": 30, "maxBytes": 16384}}]}"""
 }
 
 /**
@@ -443,6 +507,11 @@ internal fun FinalMaskFields(ctx: EditorCtx) {
                 selected = ctx.f("finalmask") == FinalMaskPresets.UDP_NOISE,
                 onClick = { ctx.setF("finalmask", FinalMaskPresets.UDP_NOISE) }
             )
+            ManualChip(
+                label = "merge",
+                selected = ctx.f("finalmask") == FinalMaskPresets.MERGE,
+                onClick = { ctx.setF("finalmask", FinalMaskPresets.MERGE) }
+            )
         }
         Text(
             text = stringResource(R.string.manual_finalmask_hint),
@@ -480,5 +549,24 @@ internal fun KcpFields(ctx: EditorCtx) {
         labelRes = R.string.manual_kcp_tti,
         value = ctx.f("kcpTti"),
         onValueChange = { ctx.setF("kcpTti", it) }
+    )
+}
+
+/**
+ * TCP user timeout (1.0.6, PattNG P76, CommonTcpUserTimeoutField):
+ * shown only when the rule says it applies (TCP only — never for
+ * KCP, WireGuard or Hysteria2, MASQUE only on h2). A value that
+ * stops applying stays stored, unused — like PattNG.
+ */
+@Composable
+internal fun TcpUserTimeoutField(ctx: EditorCtx) {
+    if (!com.amyrmo.damavand.lite.XrayConfig.TcpUserTimeoutRule.applies(
+            ctx.proto, ctx.f("net"), ctx.f("security"), ctx.f("alpn")
+        )
+    ) return
+    ManualField(
+        labelRes = R.string.manual_tcp_user_timeout,
+        value = ctx.f("tut"),
+        onValueChange = { ctx.setF("tut", it.filter { c -> c.isDigit() }) }
     )
 }
