@@ -3,7 +3,6 @@ package com.amyrmo.damavand.lite.ui.screens
 import android.Manifest
 import android.content.pm.PackageManager
 import android.os.SystemClock
-import android.widget.Toast
 import androidx.activity.compose.rememberLauncherForActivityResult
 import androidx.activity.result.contract.ActivityResultContracts
 import androidx.camera.core.CameraSelector
@@ -38,6 +37,7 @@ import androidx.compose.ui.unit.sp
 import androidx.compose.ui.viewinterop.AndroidView
 import androidx.core.content.ContextCompat
 import androidx.lifecycle.LifecycleOwner
+import com.amyrmo.damavand.lite.AppNotificationManager
 import com.amyrmo.damavand.lite.R
 import com.amyrmo.damavand.lite.ui.LiteViewModel
 import com.amyrmo.damavand.lite.ui.theme.LiteColors
@@ -98,16 +98,12 @@ fun ScannerScreen(vm: LiteViewModel, onBack: () -> Unit) {
         when (val st = subImport) {
             is LiteViewModel.SubImportState.Added -> {
                 vm.resetSubImport()
-                Toast.makeText(
-                    context, context.getString(R.string.qr_added), Toast.LENGTH_SHORT
-                ).show()
+                AppNotificationManager.show(context.getString(R.string.qr_added))
                 onBack()
             }
             is LiteViewModel.SubImportState.Failed -> {
                 vm.resetSubImport()
-                Toast.makeText(
-                    context, context.getString(st.resId), Toast.LENGTH_SHORT
-                ).show()
+                AppNotificationManager.show(context.getString(st.resId))
                 lastFailed.value = scanned.value
                 lastFailedAt[0] = SystemClock.elapsedRealtime()
                 scanned.value = null
