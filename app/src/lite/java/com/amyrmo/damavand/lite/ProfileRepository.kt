@@ -509,17 +509,18 @@ class ProfileRepository(private val context: Context) {
     }
 
     /**
-     * Edit a subscription's name, User-Agent, URL and preset (1.0.9,
-     * ZedSecure `editSubscription`). Returns true when the preset
-     * changed — the caller then re-fetches the subscription, because
-     * the preset applies to every link on every update. When the URL
-     * changes, the profiles' linkage moves with it (atomically, under
-     * the same lock), so a URL edit never orphans the servers.
+     * Edit a subscription's name, URL and preset (1.0.9, ZedSecure
+     * `editSubscription`; 1.0.10: the User-Agent picker is gone —
+     * fetches always send Damavand's own UA). Returns true when the
+     * preset changed — the caller then re-fetches the subscription,
+     * because the preset applies to every link on every update.
+     * When the URL changes, the profiles' linkage moves with it
+     * (atomically, under the same lock), so a URL edit never
+     * orphans the servers.
      */
     fun editSubscription(
         id: String,
         name: String,
-        userAgent: String?,
         url: String,
         preset: SubscriptionPreset,
     ): Boolean {
@@ -533,7 +534,6 @@ class ProfileRepository(private val context: Context) {
             saveSubscriptions(subs.map {
                 if (it.id == id) it.copy(
                     name = name.trim(),
-                    userAgent = userAgent?.trim()?.takeIf { it.isNotEmpty() },
                     url = newUrl,
                     preset = preset,
                 ) else it
@@ -736,8 +736,13 @@ class ProfileRepository(private val context: Context) {
      * element is the HTTP status when the server answered with an
      * error (1.0.1.2, #111) — null on transport failure or success.
      */
-    private fun fetchBody(url: String, userAgent: String): Triple<String?, SubUserInfo?, Int?> {
-        val outcome = HttpFetch.openConnectionDetailed(context, url, 15_000, 30_000, userAgent)
+    private fun fetchBody(url: String): Triple<String?, SubUserInfo?, Int?> {
+        // 1.0.10: one User-Agent, Damavand's own — the per-sub UA
+        // picker and its fallback retry chain are gone at Amir's
+        // order («اینم کلا حذف کن»).
+        val outcome = HttpFetch.openConnectionDetailed(
+            context, url, 15_000, 30_000, "DamavandLite/2.0.2"
+        )
         if (outcome is HttpFetch.Outcome.HttpError) return Triple(null, null, outcome.status)
         val conn = (outcome as? HttpFetch.Outcome.Ok)?.connection
             ?: return Triple(null, null, null)
@@ -768,68 +773,50 @@ class ProfileRepository(private val context: Context) {
      * The body may be plain text (one link per line) or base64-encoded.
      * Tries the URL as given (normalized), then its jsDelivr mirror.
      *
-     * 1.0.9 (ZedSecure `updateSubscription`): when the first attempt
-     * yields no profiles, the other User-Agents are retried in order
-     * (v2rayNG → Damavand → sing-box SFA, skipping duplicates and
-     * byte-identical bodies) — many providers only send their JSON
-     * custom configs to the v2rayNG UA. A retry's headers replace the
-     * first attempt's only when they actually report something.
-     * The subscription's preset rewrites every imported link before
-     * it is parsed, so a preset survives panel refreshes.
+     * 1.0.10: a single fetch with Damavand's own User-Agent — the
+     * 1.0.9 UA fallback retry (v2rayNG → Damavand → sing-box SFA)
+     * is gone at Amir's order («اینم کلا حذف کن»). A retry's
+     * headers replace the first attempt's only when they actually
+     * report something. The subscription's preset rewrites every
+     * imported link before it is parsed, so a preset survives
+     * panel refreshes.
      */
     fun fetchSubscription(sub: Subscription): FetchResult {
         val normalized = normalizeSubUrl(sub.url)
         val candidates = listOfNotNull(normalized, jsDelivrMirror(normalized)).distinct()
-        val userAgents = SubscriptionUserAgents.retryChain(
-            SubscriptionUserAgents.resolve(sub.userAgent)
-        )
         var anyBody = false
         var maxSkipped = 0
         var lastHttpStatus: Int? = null
         var firstMeta: SubUserInfo? = null
         val seenBodies = HashSet<String>()
-        for (ua in userAgents) {
-            var bodyThisUa = false
-            var httpThisUa: Int? = null
-            for (candidate in candidates) {
-                val (body, userInfo, httpStatus) = fetchBody(candidate, ua)
-                if (httpStatus != null) {
-                    lastHttpStatus = httpStatus
-                    httpThisUa = httpStatus
-                }
-                if (body == null) continue
-                anyBody = true
-                bodyThisUa = true
-                if (firstMeta == null) firstMeta = userInfo
-                // A retry whose body is byte-identical to one already
-                // seen cannot yield different profiles — skip it.
-                if (!seenBodies.add(body)) continue
-                val text = decodeSubscriptionBody(body)
-                val presetText = if (sub.preset.isEmpty) text else text.lines().joinToString("\n") { line ->
-                    if ("://" in line) sub.preset.apply(line) else line
-                }
-                val (profiles, skippedHere) = parseLinks(presetText, sub.url)
-                // 1.0.7 (C-22): the Ok count belongs to THIS candidate's
-                // body (#112 — a failed candidate's count must not ride
-                // on a successful fetch). But when NO candidate yields
-                // profiles, the NoUsableLinks count is the largest seen,
-                // not the last candidate's — a mirror with 0 links used
-                // to hide the primary's 5 unsupported ones.
-                maxSkipped = maxOf(maxSkipped, skippedHere)
-                if (profiles.isNotEmpty()) {
-                    // A later UA's headers win only when they report
-                    // something; otherwise the first attempt's meta
-                    // (which may hold the usage figures) stands.
-                    val meta = if (userInfo != null && !userInfo.isEmpty) userInfo else firstMeta
-                    return FetchResult.Ok(profiles, skippedHere, meta)
-                }
+        for (candidate in candidates) {
+            val (body, userInfo, httpStatus) = fetchBody(candidate)
+            if (httpStatus != null) lastHttpStatus = httpStatus
+            if (body == null) continue
+            anyBody = true
+            if (firstMeta == null) firstMeta = userInfo
+            // A mirror whose body is byte-identical to one already
+            // seen cannot yield different profiles — skip it.
+            if (!seenBodies.add(body)) continue
+            val text = decodeSubscriptionBody(body)
+            val presetText = if (sub.preset.isEmpty) text else text.lines().joinToString("\n") { line ->
+                if ("://" in line) sub.preset.apply(line) else line
             }
-            // No body AND no HTTP answer from this UA on any candidate
-            // means the transport itself failed (network down) — a
-            // different User-Agent cannot fix that, so stop retrying.
-            // A body with no profiles, or an HTTP error (a panel may
-            // 403 an unknown UA), is worth one more UA.
-            if (!bodyThisUa && httpThisUa == null) break
+            val (profiles, skippedHere) = parseLinks(presetText, sub.url)
+            // 1.0.7 (C-22): the Ok count belongs to THIS candidate's
+            // body (#112 — a failed candidate's count must not ride
+            // on a successful fetch). But when NO candidate yields
+            // profiles, the NoUsableLinks count is the largest seen,
+            // not the last candidate's — a mirror with 0 links used
+            // to hide the primary's 5 unsupported ones.
+            maxSkipped = maxOf(maxSkipped, skippedHere)
+            if (profiles.isNotEmpty()) {
+                // A later candidate's headers win only when they
+                // report something; otherwise the first attempt's
+                // meta (which may hold the usage figures) stands.
+                val meta = if (userInfo != null && !userInfo.isEmpty) userInfo else firstMeta
+                return FetchResult.Ok(profiles, skippedHere, meta)
+            }
         }
         return if (anyBody) {
             FetchResult.NoUsableLinks(maxSkipped)
@@ -978,11 +965,11 @@ class ProfileRepository(private val context: Context) {
      * the profiles are already merged (the list holds the newly added
      * ones, which may be empty when everything was already imported).
      * Anything that is not an http(s) URL is treated as pasted config
-     * link(s) instead (2.0.2). 1.0.9: the name and User-Agent may be
-     * given up front (the sheet's add form); a blank name takes the
-     * panel's `profile-title` when the panel sends one, else the host.
+     * link(s) instead (2.0.2). 1.0.9: the name may be given up front
+     * (the sheet's add form); a blank name takes the panel's
+     * `profile-title` when the panel sends one, else the host.
      */
-    fun addSubscription(url: String, name: String = "", userAgent: String? = null): FetchResult {
+    fun addSubscription(url: String, name: String = ""): FetchResult {
         val trimmed = url.trim()
         if (trimmed.isEmpty()) return FetchResult.NetworkError
         if (!trimmed.startsWith("http://") && !trimmed.startsWith("https://")) {
@@ -990,11 +977,10 @@ class ProfileRepository(private val context: Context) {
         }
         // Network first, OUTSIDE the lock — the merge below is the
         // only part that touches files (3.1.1). The fetch runs against
-        // a transient subscription carrying the chosen User-Agent.
+        // a transient subscription.
         val probe = Subscription(
             id = "",
             url = trimmed,
-            userAgent = userAgent?.trim()?.takeIf { it.isNotEmpty() },
         )
         return when (val fetched = fetchSubscription(probe)) {
             is FetchResult.Ok -> {
@@ -1016,7 +1002,6 @@ class ProfileRepository(private val context: Context) {
                             url = trimmed,
                             name = name.trim().ifBlank { info?.title?.ifBlank { host } ?: host },
                             lastUpdated = System.currentTimeMillis(),
-                            userAgent = probe.userAgent,
                             serverCount = count,
                         )
                         val stored = if (info != null) created.withMeta(info) else created
