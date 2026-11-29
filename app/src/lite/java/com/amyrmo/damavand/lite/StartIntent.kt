@@ -59,7 +59,20 @@ object StartIntent {
                 } catch (_: IllegalArgumentException) {
                     return null
                 }
-                val members = profilesForGroup(profiles, groupKey)
+                // 1.0.11: a stored auto id may still carry the
+                // pre-1.0.11 URL key (boot/tile paths run without the
+                // ViewModel migration) — resolve it to the
+                // subscription id first; the label lookup below
+                // already accepts both forms.
+                val resolvedKey = when (groupKey) {
+                    "__all__", "" -> groupKey
+                    else -> repo.loadSubscriptions()
+                        .firstOrNull { it.id == groupKey }?.id
+                        ?: repo.loadSubscriptions()
+                            .firstOrNull { it.url == groupKey }?.id
+                        ?: groupKey
+                }
+                val members = profilesForGroup(profiles, resolvedKey)
                     .filter { !it.isAether && it.proto != "custom" }
                 if (members.isEmpty()) return null
                 if (members.size == 1) {
@@ -101,14 +114,15 @@ object StartIntent {
     /** LiteViewModel.profilesForGroup, over a loaded list. */
     private fun profilesForGroup(profiles: List<Profile>, groupKey: String): List<Profile> =
         if (groupKey == "__all__") profiles
-        else profiles.filter { it.subscriptionUrl == groupKey }
+        else profiles.filter { it.subscriptionId == groupKey }
 
     /** LiteViewModel.groupLabel, over loaded subscriptions. */
     private fun groupLabel(context: Context, repo: ProfileRepository, groupKey: String): String =
         when (groupKey) {
             "__all__" -> context.getString(R.string.servers_group_all)
             "" -> context.getString(R.string.servers_group_manual)
-            else -> repo.loadSubscriptions().firstOrNull { it.url == groupKey }?.displayName
+            else -> repo.loadSubscriptions().firstOrNull { it.id == groupKey }?.displayName
+                ?: repo.loadSubscriptions().firstOrNull { it.url == groupKey }?.displayName
                 ?: groupKey.substringAfter("://").substringBefore("/")
         }
 }
