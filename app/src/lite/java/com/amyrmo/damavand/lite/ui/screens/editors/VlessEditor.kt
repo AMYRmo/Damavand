@@ -81,6 +81,9 @@ internal fun VlessEditor(ctx: EditorCtx) {
             value = f("encryption"),
             onValueChange = { setF("encryption", it) }
         )
+        // 1.0.6 (PattNG P76): TCP user timeout (hidden by the rule
+        // when it does not apply, e.g. KCP).
+        TcpUserTimeoutField(ctx)
     }
     // 3.2.7 (PattNG stream security): fingerprint, allow-insecure,
     // ALPN, cipher suites, and Reality's public key + short id.
