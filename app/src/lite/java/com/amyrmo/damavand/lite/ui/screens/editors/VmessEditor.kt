@@ -68,6 +68,8 @@ internal fun VmessEditor(ctx: EditorCtx) {
             selected = f("vmessSecurity").ifEmpty { "auto" },
             onSelect = { setF("vmessSecurity", it) }
         )
+        // 1.0.6 (PattNG P76): TCP user timeout.
+        TcpUserTimeoutField(ctx)
     }
     if (f("security").ifEmpty { "tls" } != "none") {
         ManualSection(
