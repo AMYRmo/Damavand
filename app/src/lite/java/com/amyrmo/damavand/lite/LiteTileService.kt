@@ -101,43 +101,56 @@ class LiteTileService : TileService() {
             openApp()
             return
         }
-        try {
-            val store = SettingsStore(applicationContext)
-            val repo = ProfileRepository(applicationContext)
-            val selectedId = runBlocking { store.selectedProfileIdNow() }
-            // 3.2.16 (#50): a selected chain/Auto entry now connects
-            // as itself instead of falling back to the fastest five.
-            val intent = StartIntent.build(applicationContext, selectedId)
-                ?: run {
-                    val profiles = repo.loadProfiles()
-                    val (testUrl, killSwitch) = runBlocking {
-                        store.testUrlNow() to store.killSwitchNow()
-                    }
-                    Intent(this, LiteVpnService::class.java).apply {
-                        action = LiteVpnService.ACTION_START
+        // 1.0.7 (B-12/D-1): the DataStore reads ran in runBlocking on
+        // the tile's main thread; do them on a worker thread instead
+        // — a QS tap is a user interaction, so the foreground-service
+        // start from here stays allowed.
+        Thread({
+            try {
+                val store = SettingsStore(applicationContext)
+                val repo = ProfileRepository(applicationContext)
+                val selectedId = runBlocking { store.selectedProfileIdNow() }
+                // 3.2.16 (#50): a selected chain/Auto entry now connects
+                // as itself instead of falling back to the fastest five.
+                // 1.0.7 (D-1): build is suspend — this is the worker
+                // thread, so runBlocking here is fine.
+                val intent = runBlocking { StartIntent.build(applicationContext, selectedId) }
+                    ?: run {
+                        val profiles = repo.loadProfiles()
+                        val (testUrl, killSwitch) = runBlocking {
+                            store.testUrlNow() to store.killSwitchNow()
+                        }
                         val candidates = profiles.filter { !it.isAether && it.lastPingMs > 0 }
                             .sortedBy { it.lastPingMs }.take(5).map { it.link }
-                        if (candidates.isNotEmpty()) {
-                            putStringArrayListExtra(
-                                LiteVpnService.EXTRA_CANDIDATES, ArrayList(candidates)
-                            )
-                        } else {
-                            profiles.firstOrNull()?.let {
-                                putExtra(LiteVpnService.EXTRA_LINK, it.link)
-                                if (it.isAether) putExtra(LiteVpnService.EXTRA_AETHER, true)
-                            } ?: run { openApp(); return }
+                        val first = profiles.firstOrNull()
+                        if (candidates.isEmpty() && first == null) {
+                            openApp()
+                            return@Thread
                         }
-                        putExtra(LiteVpnService.EXTRA_TEST_URL, testUrl)
-                        putExtra(LiteVpnService.EXTRA_KILL_SWITCH, killSwitch)
+                        Intent(this, LiteVpnService::class.java).apply {
+                            action = LiteVpnService.ACTION_START
+                            if (candidates.isNotEmpty()) {
+                                putStringArrayListExtra(
+                                    LiteVpnService.EXTRA_CANDIDATES, ArrayList(candidates)
+                                )
+                            } else {
+                                first?.let {
+                                    putExtra(LiteVpnService.EXTRA_LINK, it.link)
+                                    if (it.isAether) putExtra(LiteVpnService.EXTRA_AETHER, true)
+                                }
+                            }
+                            putExtra(LiteVpnService.EXTRA_TEST_URL, testUrl)
+                            putExtra(LiteVpnService.EXTRA_KILL_SWITCH, killSwitch)
+                        }
                     }
-                }
-            // QS tile taps are a user interaction, so starting the
-            // foreground service from here is allowed; if it ever
-            // fails, fall back to opening the app.
-            startForegroundService(intent)
-        } catch (_: Exception) {
-            openApp()
-        }
+                // QS tile taps are a user interaction, so starting the
+                // foreground service from here is allowed; if it ever
+                // fails, fall back to opening the app.
+                startForegroundService(intent)
+            } catch (_: Exception) {
+                openApp()
+            }
+        }, "lite-tile-connect").start()
     }
 
     private fun openApp() {
