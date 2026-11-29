@@ -399,11 +399,6 @@ class ProfileRepository(private val context: Context) {
      * so a refresh can never resurrect them.
      */
     fun deleteSubscription(url: String) {
-        // 1.0.1.5 (BuiltInPsiphon): the built-in Psiphon group is
-        // part of the app, not a subscription the user added — it
-        // cannot be deleted. The UI hides Delete for it too; this
-        // is the backstop for every other call path.
-        if (BuiltInPsiphon.isBuiltIn(url)) return
         synchronized(fileLock) {
             saveSubscriptions(loadSubscriptions().filter { it.url != url })
             val remaining = loadProfiles().filter { it.subscriptionUrl != url }
@@ -421,11 +416,6 @@ class ProfileRepository(private val context: Context) {
 
     /** Re-fetch ONE subscription and merge (dedupe by link). */
     fun refreshOne(url: String): FetchResult {
-        // 1.0.1.5 (BuiltInPsiphon): the built-in group has no address
-        // to fetch from — refreshing it is a no-op, and must never
-        // reach fetchSubscription (which would fail) or the REPLACE
-        // below (which would wipe its profiles).
-        if (BuiltInPsiphon.isBuiltIn(url)) return FetchResult.Ok(emptyList(), 0)
         // Network first, OUTSIDE the lock — the merge below is the
         // only part that touches files (3.1.1).
         return when (val fetched = fetchSubscription(url)) {
@@ -702,40 +692,6 @@ class ProfileRepository(private val context: Context) {
                 )
                 continue
             }
-            // 1.0.1.6 (Psiphon): a psiphon:// share link parses into a
-            // standalone Psiphon profile — the same parser serves the
-            // subscription body, the manual add, the Add subscription
-            // dialog and the URL scheme alike, so a pasted psiphon://
-            // link is accepted everywhere a config link is. The id
-            // carries the region (`builtin-psiphon-<cc>`, or
-            // `builtin-psiphon-any` for "Any country").
-            if (line.substringBefore("://").lowercase() == "psiphon") {
-                val id = line.substringAfter("://").substringBefore('#').trim()
-                if (id.isEmpty()) continue
-                val code = id.removePrefix("builtin-psiphon-").uppercase()
-                val region = if (id == "builtin-psiphon-any") null
-                else code.takeIf { it.length == 2 && it.all(Char::isLetter) }
-                val name = when {
-                    region == null && id == "builtin-psiphon-any" ->
-                        context.getString(R.string.aether_psiphon_region_any)
-                    region != null -> "${BuiltInPsiphon.regionName(region)} ($region)"
-                    else -> id
-                }
-                out.add(
-                    Profile(
-                        id = id,
-                        link = "psiphon://$id",
-                        name = name,
-                        proto = "psiphon",
-                        address = "",
-                        port = 0,
-                        countryCode = region.orEmpty(),
-                        core = "Psiphon",
-                        subscriptionUrl = subscriptionUrl,
-                    )
-                )
-                continue
-            }
             val parsed = XrayConfig.parse(line)
             if (parsed == null) {
                 // Count only links whose scheme Lite does not speak at
@@ -744,7 +700,7 @@ class ProfileRepository(private val context: Context) {
                 if (scheme !in setOf(
                         "vless", "vmess", "trojan", "ss",
                         "socks", "http", "hysteria2", "wg", "custom",
-                        "aether", "psiphon"
+                        "aether"
                     )
                 ) skippedUnsupported++
                 continue
@@ -863,58 +819,28 @@ class ProfileRepository(private val context: Context) {
     }
 
     /**
-     * Adds a built-in subscription and its profiles (1.0.1.5,
-     * BuiltInPsiphon): no fetch, no merge by link — the subscription
-     * is added when missing and only the profiles whose stable id is
-     * not already stored are appended, so a later run only adds the
-     * countries the bundled list gained.
+     * One-time migration (1.0.3): the built-in "Psiphon" group is
+     * removed — delete its subscription (marker URL
+     * "builtin://psiphon") and every standalone Psiphon profile
+     * (proto "psiphon", whatever group it sits in), and prune chains
+     * the same way [deleteSubscription] does. Safe to run on every
+     * launch: a second run finds nothing to delete.
      */
-    /**
-     * Adds the built-in group's profiles, replacing any stored row
-     * with the same id whose engine fields changed: 1.0.1.6 moved
-     * the group from Aether to the standalone Psiphon core under the
-     * SAME ids, so an upgrade replaces the old Aether rows instead
-     * of keeping them beside the new ones. A stored name is kept
-     * (the user may have renamed a country), as are its ping fields.
-     */
-    fun addBuiltInProfiles(subscription: Subscription, profiles: List<Profile>) {
+    fun removeBuiltInPsiphon() {
+        // The built-in group's marker URL (was BuiltInPsiphon.URL).
+        val builtinUrl = "builtin://psiphon"
         synchronized(fileLock) {
-            val subs = loadSubscriptions()
-            if (subs.none { it.url == subscription.url }) {
-                saveSubscriptions(subs + subscription)
+            saveSubscriptions(loadSubscriptions().filter { it.url != builtinUrl })
+            val remaining = loadProfiles().filter {
+                it.proto != "psiphon" && it.subscriptionUrl != builtinUrl
             }
-            val existing = loadProfiles().toMutableList()
-            val blocked = loadDeletedLinkIds()
-            var changed = false
-            for (fresh in profiles) {
-                // 1.0.1.18 (M9): a country the user deleted must stay
-                // deleted — deleting one profile already puts its link
-                // on the blocklist, but seeding never consulted it, so
-                // the country came back on every launch.
-                if (isDeletedLink(blocked, fresh.link)) continue
-                val at = existing.indexOfFirst { it.id == fresh.id }
-                if (at < 0) {
-                    existing += fresh
-                    changed = true
-                } else {
-                    val old = existing[at]
-                    if (old.proto != fresh.proto || old.link != fresh.link || old.core != fresh.core ||
-                        old.aetherJson != fresh.aetherJson || old.countryCode != fresh.countryCode
-                    ) {
-                        existing[at] = fresh.copy(
-                            name = old.name,
-                            lastPingMs = old.lastPingMs,
-                            lastTestedAt = old.lastTestedAt,
-                            // A profile the user moved to another group
-                            // stays moved — the seed used to reset its
-                            // subscriptionUrl on every launch.
-                            subscriptionUrl = old.subscriptionUrl,
-                        )
-                        changed = true
-                    }
-                }
+            saveProfiles(remaining)
+            val alive = remaining.map { it.id }.toSet()
+            val pruned = loadChains().mapNotNull { chain ->
+                val members = chain.memberIds.filter { it in alive }
+                if (members.size < 2) null else chain.copy(memberIds = members)
             }
-            if (changed) saveProfiles(existing)
+            saveChains(pruned)
         }
     }
 
