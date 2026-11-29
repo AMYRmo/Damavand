@@ -115,7 +115,10 @@ fun SummitHomeScreen(
         autoLive?.selectedProfileId?.let { id -> profiles.firstOrNull { it.id == id } }
             ?: autoMembers.firstOrNull()
     } else {
-        profiles.firstOrNull { it.id == selectedId } ?: profiles.firstOrNull()
+        // 1.0.4 (C-3): no fallback to the first profile — a stale
+        // selection must show the empty card, not a server the user
+        // never picked. ServerCard handles null.
+        profiles.firstOrNull { it.id == selectedId }
     }
     val fastest = vm.fastestProfile
     var showAddSub by remember { mutableStateOf(false) }
@@ -334,8 +337,11 @@ private fun SummitRing(
             }
         }
 
-        // Glass button (260dp), press scale 0.97.
-        val ringClickable = state != ConnState.CONNECTING
+        // 1.0.4 (U-3): the ring stays tappable while CONNECTING — it
+        // cancels the stuck connect. The old code disabled it (and the
+        // fastest button) in CONNECTING, so a stuck connect could not
+        // be cancelled from this screen at all.
+        val ringClickable = true
         Box(
             modifier = Modifier
                 .size(260.dp)
@@ -351,7 +357,7 @@ private fun SummitRing(
                             detectTapGestures(
                                 onTap = {
                                     haptics.performHapticFeedback(HapticFeedbackType.TextHandleMove)
-                                    if (state == ConnState.CONNECTED) vm.disconnect()
+                                    if (state == ConnState.CONNECTED || state == ConnState.CONNECTING) vm.disconnect()
                                     else onConnectRequest()
                                 }
                             )
@@ -812,7 +818,10 @@ private fun FastestButton(
     onDisconnect: () -> Unit
 ) {
     val state = connection.state
-    val enabled = state != ConnState.CONNECTING
+    // 1.0.4 (U-3): the button stays enabled while CONNECTING — it
+    // cancels the stuck connect instead of showing a dead "connecting"
+    // label that cannot be tapped.
+    val enabled = true
     val labelRes = when (state) {
         ConnState.CONNECTED -> R.string.btn_disconnect
         ConnState.CONNECTING -> R.string.btn_connecting
@@ -840,7 +849,7 @@ private fun FastestButton(
                 indication = null,
                 enabled = enabled,
                 onClick = {
-                    if (state == ConnState.CONNECTED) onDisconnect()
+                    if (state == ConnState.CONNECTED || state == ConnState.CONNECTING) onDisconnect()
                     // 3.2.0: the fastest button does a REAL fresh
                     // fastest-connect — never the selected profile.
                     else onFastestRequest()
