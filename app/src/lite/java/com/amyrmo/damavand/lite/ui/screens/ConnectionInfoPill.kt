@@ -133,10 +133,16 @@ fun ConnectionInfoContent(
             }
             if (connection.pingMs > 0) {
                 Text(
-                    text = "${connection.pingMs} ms",
+                    // 1.0.7 (U-14): Persian digits like the other
+                    // chips (formatPing), and the shared 150/300 rule.
+                    text = LiteFormat.formatPing(connection.pingMs),
                     fontSize = 12.sp,
                     fontWeight = FontWeight.Bold,
-                    color = if (connection.pingMs < 250) LiteColors.green else LiteColors.error,
+                    color = when (LiteFormat.pingLevel(connection.pingMs)) {
+                        0 -> LiteColors.green
+                        1 -> LiteColors.textSecondary
+                        else -> LiteColors.error
+                    },
                     fontFamily = Vazirmatn,
                     maxLines = 1,
                 )
