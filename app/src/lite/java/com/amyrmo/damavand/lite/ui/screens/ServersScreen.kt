@@ -247,7 +247,7 @@ fun ServersScreen(
         raw.distinctBy { it.id }
     }
     val groups: List<ServerGroup> = remember(flatList, subscriptions) {
-        val bySub = flatList.groupBy { it.subscriptionUrl }
+        val bySub = flatList.groupBy { it.subscriptionId }
         val ordered = ArrayList<ServerGroup>()
         // 3.2.8: the «همه» (All) tab is always first — every config,
         // no setting gate (Amir: «یه تب all برای کل کانفیگ ها بذار»).
@@ -263,14 +263,14 @@ fun ServersScreen(
             ordered.add(ServerGroup("", "", bySub[""].orEmpty()))
         }
         for (sub in subscriptions) {
-            val list = bySub[sub.url].orEmpty()
-            if (list.isNotEmpty()) ordered.add(ServerGroup(sub.url, sub.displayName, list))
+            val list = bySub[sub.id].orEmpty()
+            if (list.isNotEmpty()) ordered.add(ServerGroup(sub.id, sub.displayName, list))
         }
         // Profiles from a subscription that no longer exists (or an
-        // unknown group key) still show, under their raw URL host.
+        // unknown group key) still show, under their raw id.
         for ((key, list) in bySub) {
             if (key.isNotEmpty() && ordered.none { it.key == key }) {
-                ordered.add(ServerGroup(key, key.substringAfter("://").substringBefore("/"), list))
+                ordered.add(ServerGroup(key, key, list))
             }
         }
         ordered
@@ -802,10 +802,10 @@ fun ServersScreen(
                 // with the sync button, usage bar and Support /
                 // Website / Subscriptions links.
                 val openSub = selectedGroup?.let { g ->
-                    subscriptions.firstOrNull { it.url == g.key }
+                    subscriptions.firstOrNull { it.id == g.key }
                 }
                 if (openSub != null) {
-                    item(key = "provider-${openSub.url}") {
+                    item(key = "provider-${openSub.id}") {
                         SubscriptionCard(
                             subscription = openSub,
                             count = selectedGroup!!.profiles.size,
@@ -1228,8 +1228,8 @@ fun ServersScreen(
             profile = moving,
             subscriptions = subscriptions,
             onDismiss = { moveProfile = null },
-            onMove = { url ->
-                vm.moveProfile(moving.id, url)
+            onMove = { groupId ->
+                vm.moveProfile(moving.id, groupId)
                 moveProfile = null
             }
         )
@@ -2507,14 +2507,14 @@ private fun MoveProfileDialog(
             Column {
                 MoveRow(
                     label = stringResource(R.string.servers_group_manual),
-                    selected = profile.subscriptionUrl.isEmpty(),
+                    selected = profile.subscriptionId.isEmpty(),
                     onClick = { onMove("") }
                 )
                 for (sub in subscriptions) {
                     MoveRow(
                         label = sub.displayName,
-                        selected = profile.subscriptionUrl == sub.url,
-                        onClick = { onMove(sub.url) }
+                        selected = profile.subscriptionId == sub.id,
+                        onClick = { onMove(sub.id) }
                     )
                 }
             }
@@ -2637,11 +2637,25 @@ fun AddSubscriptionDialog(
     var url by rememberSaveable { mutableStateOf(initialUrl) }
     val subImport by vm.subImport.collectAsState()
     val adding = subImport == LiteViewModel.SubImportState.Adding
+    val context = LocalContext.current
 
     LaunchedEffect(subImport) {
-        if (subImport == LiteViewModel.SubImportState.Added) {
-            vm.resetSubImport()
-            onDismiss()
+        when (val st = subImport) {
+            LiteViewModel.SubImportState.Added -> {
+                vm.resetSubImport()
+                onDismiss()
+            }
+            // 1.0.11 (§8): the sub was saved first and the fetch
+            // failed on the network — dismiss like a success, with
+            // the unreachable toast (the empty sub stays in the list).
+            is LiteViewModel.SubImportState.SavedUnreachable -> {
+                vm.resetSubImport()
+                AppNotificationManager.show(
+                    context.getString(R.string.subs_saved_unreachable, st.name)
+                )
+                onDismiss()
+            }
+            else -> Unit
         }
     }
 
