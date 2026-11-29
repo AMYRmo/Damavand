@@ -125,8 +125,15 @@ object AutoSelect {
             ?: return emptyList()
         val previous = current.status
         if (status != previous) _session.value = current.copy(status = status)
-        val seenUntil = previous?.events?.maxOfOrNull { it.atMs } ?: Long.MIN_VALUE
-        return if (previous == null) emptyList() else status.events.filter { it.atMs > seenUntil }
+        // 1.0.7 (C-21): with no previous events there is no baseline
+        // — the old code used Long.MIN_VALUE, so the core's HISTORIC
+        // events were reported as new on the first poll that saw any.
+        // Skipping one poll's events is the honest price; the current
+        // status itself is still saved above.
+        val previousEvents = previous?.events.orEmpty()
+        if (previous == null || previousEvents.isEmpty()) return emptyList()
+        val seenUntil = previousEvents.maxOf { it.atMs }
+        return status.events.filter { it.atMs > seenUntil }
     }
 
     fun pin(memberTag: String): Boolean = pinMember("proxy", memberTag).also { if (it) poll() }
