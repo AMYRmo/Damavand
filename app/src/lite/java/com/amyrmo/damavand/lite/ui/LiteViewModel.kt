@@ -1447,11 +1447,11 @@ class LiteViewModel(app: Application) : AndroidViewModel(app) {
 
     // ---- subscriptions ----
 
-    fun addSubscription(url: String, name: String = "", userAgent: String? = null) {
+    fun addSubscription(url: String, name: String = "") {
         if (_subImport.value == SubImportState.Adding) return
         _subImport.value = SubImportState.Adding
         viewModelScope.launch(Dispatchers.IO) {
-            val result = repo.addSubscription(url, name, userAgent)
+            val result = repo.addSubscription(url, name)
             withContext(Dispatchers.Main) {
                 _subImport.value = when (result) {
                     is ProfileRepository.FetchResult.Ok -> SubImportState.Added
@@ -1844,20 +1844,20 @@ class LiteViewModel(app: Application) : AndroidViewModel(app) {
     }
 
     /**
-     * Edit a subscription (1.0.9, ZedSecure `editSubscription`):
-     * name, User-Agent, URL and preset. When the preset changed, the
-     * subscription is re-fetched right away — the preset applies to
-     * every link on every update.
+     * Edit a subscription (1.0.9, ZedSecure `editSubscription`;
+     * 1.0.10: no User-Agent — the picker is gone): name, URL and
+     * preset. When the preset changed, the subscription is
+     * re-fetched right away — the preset applies to every link on
+     * every update.
      */
     fun editSubscription(
         id: String,
         name: String,
-        userAgent: String?,
         url: String,
         preset: SubscriptionPreset,
     ) {
         viewModelScope.launch(Dispatchers.IO) {
-            val presetChanged = repo.editSubscription(id, name, userAgent, url, preset)
+            val presetChanged = repo.editSubscription(id, name, url, preset)
             withContext(Dispatchers.Main) {
                 refreshProfiles()
                 refreshSubscriptions()
