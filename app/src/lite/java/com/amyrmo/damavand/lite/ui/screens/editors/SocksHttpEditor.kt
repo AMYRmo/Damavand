@@ -5,9 +5,10 @@ import com.amyrmo.damavand.lite.R
 
 /**
  * SOCKS / HTTP editor (1.0.5, PattNG's ServerSocksActivity /
- * ServerHttpActivity): username + password only — no network or
- * security sections, like PattNG (only dialMode/targetStrategy,
- * which Damavand's config does not carry, are missing).
+ * ServerHttpActivity): username + password, the finalMask section
+ * and the TCP timeout (1.0.6, PattNG P76, fbc3b76a — the backend
+ * already emitted finalMask for these protos; only the editor
+ * field and the link round-trip were missing).
  */
 @Composable
 internal fun SocksHttpEditor(ctx: EditorCtx) {
@@ -23,4 +24,6 @@ internal fun SocksHttpEditor(ctx: EditorCtx) {
         value = f("password"),
         onValueChange = { setF("password", it) }
     )
+    TcpUserTimeoutField(ctx)
+    FinalMaskFields(ctx)
 }
