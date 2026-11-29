@@ -41,8 +41,6 @@ import androidx.compose.runtime.collectAsState
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
-import androidx.compose.runtime.rememberCoroutineScope
-import kotlinx.coroutines.launch
 import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
@@ -87,7 +85,6 @@ fun SettingsScreen(
     onImportGeo: (String) -> Unit
 ) {
     val context = LocalContext.current
-    val scope = rememberCoroutineScope()
     val killSwitch by vm.killSwitch.collectAsState(initial = false)
     val autoConnect by vm.autoConnect.collectAsState(initial = false)
     val batterySaver by vm.batterySaver.collectAsState(initial = true)
@@ -747,13 +744,9 @@ fun SettingsScreen(
             LanguageRow(
                 current = language,
                 onSelect = { next ->
-                    vm.setLanguage(next)
-                    // Let the DataStore write land, then restart the
-                    // activity so the new locale applies.
-                    scope.launch {
-                        kotlinx.coroutines.delay(400)
-                        (context as? android.app.Activity)?.recreate()
-                    }
+                    // 1.0.7 (U-10): recreate only after the language
+                    // write lands (see applyLanguage) — no 400 ms guess.
+                    (context as? android.app.Activity)?.let { vm.applyLanguage(next, it) }
                 }
             )
             GroupDivider()
