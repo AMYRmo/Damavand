@@ -442,6 +442,22 @@ class SettingsStore(private val context: Context) {
 
     suspend fun themeModeNow(): String = themeMode.first()
 
+    /**
+     * Language + theme + dynamic color in ONE DataStore read (1.0.7,
+     * D-1): the process-start values MainActivity needs before its
+     * first frame. Three separate *Now() calls were three
+     * runBlocking blocks in attachBaseContext on every activity
+     * creation; LiteApp reads this once and caches it.
+     */
+    suspend fun startupNow(): Triple<String, String, Boolean> {
+        val prefs = context.liteDataStore.data.first()
+        return Triple(
+            prefs[KEY_LANGUAGE] ?: "auto",
+            prefs[KEY_THEME_MODE] ?: "system",
+            prefs[KEY_DYNAMIC_COLOR] ?: false,
+        )
+    }
+
     /** The full Xray settings snapshot for one connection build. */
     suspend fun xraySettingsNow(routingStore: RoutingStore): XrayConfig.XraySettings {
         val routing = routingStore.loadRouting()
