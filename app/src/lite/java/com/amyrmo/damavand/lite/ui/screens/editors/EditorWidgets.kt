@@ -37,7 +37,7 @@ import com.amyrmo.damavand.lite.ui.theme.Vazirmatn
  * Shared widgets for the per-protocol editors (1.0.5, PattNG):
  * the manual editor used to be one 1000-line dialog with the
  * per-protocol branches inline; PattNG has one editor screen per
- * protocol (ui/server/*), so the branches moved here — one file
+ * protocol (ui/server), so the branches moved here — one file
  * per protocol — sharing these widgets and [EditorCtx].
  */
 internal data class EditorCtx(
