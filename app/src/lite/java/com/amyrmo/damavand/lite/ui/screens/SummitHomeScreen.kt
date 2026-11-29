@@ -652,7 +652,6 @@ private fun StatDivider() {
 
 // ---- Server card (§4.4) ----
 
-@Composable
 /**
  * The subscription strip under the server card (1.0.9, ZedSecure
  * `BentoSubscriptionStrip` in Damavand styling): the panel title (or
@@ -734,6 +733,7 @@ private fun SubscriptionStrip(sub: Subscription, onClick: () -> Unit) {
     }
 }
 
+@Composable
 private fun ServerCard(
     profile: Profile?,
     chain: Chain? = null,
