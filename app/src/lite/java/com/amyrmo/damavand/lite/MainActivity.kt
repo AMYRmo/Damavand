@@ -285,6 +285,26 @@ class MainActivity : ComponentActivity() {
                         onFastestRequest = { requestFastestConnect() },
                         onExportBackup = { exportBackupLauncher.launch("damavand-lite-backup.json") },
                         onImportBackup = { importBackupLauncher.launch(arrayOf("application/json")) },
+                        // 1.0.5 (PattNG WebDAV): no file picker — the
+                        // VM talks to the configured server directly.
+                        onBackupToWebDav = {
+                            vm.backupToWebDav { ok ->
+                                Toast.makeText(
+                                    this,
+                                    if (ok) getString(R.string.backup_webdav_export_ok) else getString(R.string.backup_webdav_export_fail),
+                                    Toast.LENGTH_SHORT
+                                ).show()
+                            }
+                        },
+                        onRestoreFromWebDav = {
+                            vm.restoreFromWebDav { ok ->
+                                Toast.makeText(
+                                    this,
+                                    if (ok) getString(R.string.backup_webdav_import_ok) else getString(R.string.backup_webdav_import_fail),
+                                    Toast.LENGTH_SHORT
+                                ).show()
+                            }
+                        },
                         onImportFile = { importFileLauncher.launch(arrayOf("*/*")) },
                         onImportGeo = { kind ->
                             pendingGeoKind = kind
@@ -380,6 +400,8 @@ private fun LiteRoot(
     onFastestRequest: () -> Unit,
     onExportBackup: () -> Unit,
     onImportBackup: () -> Unit,
+    onBackupToWebDav: () -> Unit,
+    onRestoreFromWebDav: () -> Unit,
     onImportFile: () -> Unit,
     onImportGeo: (String) -> Unit
 ) {
@@ -486,6 +508,8 @@ private fun LiteRoot(
                         onNavigate = { subScreen = it },
                         onExportBackup = onExportBackup,
                         onImportBackup = onImportBackup,
+                        onBackupToWebDav = onBackupToWebDav,
+                        onRestoreFromWebDav = onRestoreFromWebDav,
                         onImportFile = onImportFile,
                         onImportGeo = onImportGeo,
                         onOpenQrScan = { subScreen = SubScreen.QR_SCAN },
@@ -523,6 +547,8 @@ private fun TabContent(
     onNavigate: (SubScreen) -> Unit,
     onExportBackup: () -> Unit,
     onImportBackup: () -> Unit,
+    onBackupToWebDav: () -> Unit,
+    onRestoreFromWebDav: () -> Unit,
     onImportFile: () -> Unit,
     onImportGeo: (String) -> Unit,
     onOpenQrScan: () -> Unit,
@@ -579,6 +605,8 @@ private fun TabContent(
             onNavigate = onNavigate,
             onExportBackup = onExportBackup,
             onImportBackup = onImportBackup,
+            onBackupToWebDav = onBackupToWebDav,
+            onRestoreFromWebDav = onRestoreFromWebDav,
             onImportGeo = onImportGeo,
         )
     }
