@@ -67,7 +67,7 @@ import java.net.URLEncoder
  * opens by itself when it already holds a non-default value.
  *
  * 1.0.5: the per-protocol sections moved to one editor file per
- * protocol (ui/screens/editors/*, like PattNG's ui/server/*) —
+ * protocol (ui/screens/editors, like PattNG's ui/server) —
  * this file keeps the shell, the link codec (fieldsFromParsed /
  * buildManualLink) and the shared section state.
  */
