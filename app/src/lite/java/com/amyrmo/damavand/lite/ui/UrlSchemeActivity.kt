@@ -138,8 +138,12 @@ class UrlSchemeActivity : ComponentActivity() {
             return
         }
         lifecycleScope.launch(Dispatchers.IO) {
+            // 1.0.7 (C-20): a .dmv file is capped at 10 MB — never
+            // readText() an unbounded file into memory.
             val text = try {
-                contentResolver.openInputStream(uri)?.bufferedReader()?.readText()
+                contentResolver.openInputStream(uri)?.use {
+                    com.amyrmo.damavand.lite.HttpFetch.readTextCapped(it, 10 * 1024 * 1024)
+                }
             } catch (_: Exception) {
                 null
             }
