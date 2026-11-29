@@ -31,7 +31,6 @@ import com.amyrmo.damavand.lite.aether.AetherKeysSettings
 import com.amyrmo.damavand.lite.aether.AetherSettings
 import com.amyrmo.damavand.lite.aether.PsiphonServerList
 import com.amyrmo.damavand.lite.BackupManager
-import com.amyrmo.damavand.lite.BuiltInPsiphon
 import com.amyrmo.damavand.lite.GeoDownloader
 import com.amyrmo.damavand.lite.LiteVpnService
 import com.amyrmo.damavand.lite.LocaleHelper
@@ -179,10 +178,6 @@ class LiteViewModel(app: Application) : AndroidViewModel(app) {
     val chainPick: StateFlow<List<String>> = _chainPick.asStateFlow()
 
     fun toggleChainPick(id: String) {
-        // 1.0.1.6 (Psiphon): a Psiphon profile is the tunnel itself,
-        // not a chain hop — it cannot be picked into a chain (the
-        // service refuses such a chain too, with its own message).
-        if (_profiles.value.firstOrNull { it.id == id }?.isPsiphon == true) return
         _chainPick.update { pick ->
             if (id in pick) pick - id else pick + id
         }
@@ -425,25 +420,16 @@ class LiteViewModel(app: Application) : AndroidViewModel(app) {
         }
     }
 
-    // ---- update check (1.0.2): compare with the newest PUBLISHED
-    // v* release of AMYRmo/Damavand and hand the browser the APK
-    // that matches this phone's ABI, so the user taps once and the
-    // download starts — no picking a file from the release page.
-    // The old check (3.2.8) pointed at the renamed DamavandLite
-    // repo, read a list drafts never appear in, used a plain
-    // connection (dead when the VPN tunnel is up but broken), and
-    // opened only the release page. ----
+    // ---- update check (3.2.8): compare with the newest v* release
+    // of AMYRmo/DamavandLite — the app's own repo since the 2026-11-16
+    // move (the old Damavand repo + lite-v* tags never match again). ----
     sealed interface UpdateCheckState {
         data object Idle : UpdateCheckState
         data object Checking : UpdateCheckState
         data class Result(
             val updateAvailable: Boolean,
             val tag: String,
-            val url: String,
-            /** Direct APK download for this phone's ABI (null: open [url]). */
-            val downloadUrl: String? = null,
-            /** ABI the [downloadUrl] was picked for, e.g. "arm64-v8a". */
-            val abi: String? = null
+            val url: String
         ) : UpdateCheckState
         data class Failed(val message: String) : UpdateCheckState
     }
@@ -457,39 +443,28 @@ class LiteViewModel(app: Application) : AndroidViewModel(app) {
         _updateCheck.value = UpdateCheckState.Checking
         viewModelScope.launch(Dispatchers.IO) {
             try {
-                // /releases/latest returns the newest PUBLISHED release
-                // only — drafts are invisible to it, which is what we
-                // want: only a published 1.0.2 may be offered. When
-                // there is no published release yet it 404s, so fall
-                // back to the list and take the first non-draft v* tag.
-                val body = fetchReleaseJson(
-                    "https://api.github.com/repos/AMYRmo/Damavand/releases/latest"
-                ) ?: fetchReleaseJson(
-                    "https://api.github.com/repos/AMYRmo/Damavand/releases?per_page=20"
+                val url = java.net.URL(
+                    "https://api.github.com/repos/AMYRmo/DamavandLite/releases?per_page=20"
                 )
-                if (body == null) {
-                    _updateCheck.value = UpdateCheckState.Failed(strings.getString(R.string.update_not_found))
-                    return@launch
-                }
-                val tag = firstPublishedTag(body)
+                val conn = url.openConnection() as java.net.HttpURLConnection
+                conn.connectTimeout = 10_000
+                conn.readTimeout = 10_000
+                conn.setRequestProperty("Accept", "application/vnd.github+json")
+                val body = conn.inputStream.bufferedReader().readText()
+                conn.disconnect()
+                // Releases come newest-first; take the first v* tag.
+                val tag = Regex("\"tag_name\"\\s*:\\s*\"(v[0-9.]+)\"")
+                    .find(body)?.groupValues?.getOrNull(1)
                 if (tag == null) {
                     _updateCheck.value = UpdateCheckState.Failed(strings.getString(R.string.update_not_found))
                 } else {
                     val latest = tag.removePrefix("v")
                     val current = com.amyrmo.damavand.lite.BuildConfig.VERSION_NAME
                     val available = compareVersions(latest, current) > 0
-                    val abi = deviceAbi()
-                    val downloadUrl = if (available) {
-                        pickApkForAbi(body, latest, abi)
-                    } else {
-                        null
-                    }
                     _updateCheck.value = UpdateCheckState.Result(
                         updateAvailable = available,
                         tag = tag,
-                        url = "https://github.com/AMYRmo/Damavand/releases/tag/$tag",
-                        downloadUrl = downloadUrl,
-                        abi = if (downloadUrl != null) abi else null
+                        url = "https://github.com/AMYRmo/DamavandLite/releases/tag/$tag"
                     )
                 }
             } catch (e: Exception) {
@@ -497,73 +472,6 @@ class LiteViewModel(app: Application) : AndroidViewModel(app) {
                     UpdateCheckState.Failed(e.message ?: strings.getString(R.string.update_error))
             }
         }
-    }
-
-    /** GET a GitHub API URL and return its body, or null on any
-     *  failure (non-2xx, network error). Goes through [HttpFetch],
-     *  so it also works while the VPN tunnel is up but broken: the
-     *  plain default route is retried on the direct networks. */
-    private fun fetchReleaseJson(url: String): String? {
-        val outcome = com.amyrmo.damavand.lite.HttpFetch.openConnectionDetailed(
-            context, url, 10_000, 10_000, "Damavand"
-        )
-        val conn = (outcome as? com.amyrmo.damavand.lite.HttpFetch.Outcome.Ok)?.connection
-            ?: return null
-        return try {
-            conn.inputStream.bufferedReader().readText()
-        } catch (_: Exception) {
-            null
-        } finally {
-            conn.disconnect()
-        }
-    }
-
-    /** First v* tag_name in the body whose release is not a draft
-     *  and not a prerelease. In the /latest body there is only one
-     *  release; in the list, the object after a tag_name carries its
-     *  own "draft"/"prerelease" flags before the next tag_name. */
-    private fun firstPublishedTag(body: String): String? {
-        val tagRegex = Regex("\"tag_name\"\\s*:\\s*\"(v[0-9.]+)\"")
-        val matches = tagRegex.findAll(body).toList()
-        for ((index, match) in matches.withIndex()) {
-            val end = matches.getOrNull(index + 1)?.range?.first ?: body.length
-            val segment = body.substring(match.range.first, end)
-            if (Regex("\"draft\"\\s*:\\s*true").containsMatchIn(segment)) continue
-            if (Regex("\"prerelease\"\\s*:\\s*true").containsMatchIn(segment)) continue
-            return match.groupValues[1]
-        }
-        return null
-    }
-
-    /** This phone's ABI, from the OS-ordered list. The CI splits
-     *  only arm64-v8a + armeabi-v7a (+ universal); anything else
-     *  (e.g. x86_64) falls back to the universal APK. */
-    private fun deviceAbi(): String {
-        val supported = Build.SUPPORTED_ABIS
-        return supported.firstOrNull { it == "arm64-v8a" || it == "armeabi-v7a" }
-            ?: supported.firstOrNull()
-            ?: "universal"
-    }
-
-    /** Direct download URL of the Damavand-<ver>-<abi>.apk asset in
-     *  the release JSON, preferring the exact ABI and falling back
-     *  to the universal APK; null when the release has no APK asset
-     *  (the caller then opens the release page instead). */
-    private fun pickApkForAbi(body: String, version: String, abi: String): String? {
-        // Asset objects list "name" before "browser_download_url".
-        val nameRegex = Regex("\"name\"\\s*:\\s*\"(Damavand-[^\"]+\\.apk)\"")
-        val urlRegex = Regex("\"browser_download_url\"\\s*:\\s*\"([^\"]+)\"")
-        val assets = nameRegex.findAll(body).map { match ->
-            val tail = body.substring(match.range.first, minOf(body.length, match.range.first + 2000))
-            match.groupValues[1] to urlRegex.find(tail)?.groupValues?.getOrNull(1)
-        }.toList()
-        val exact = assets.firstOrNull { (name, url) ->
-            url != null && name == "Damavand-$version-$abi.apk"
-        }?.second
-        if (exact != null) return exact
-        return assets.firstOrNull { (name, url) ->
-            url != null && name == "Damavand-$version-universal.apk"
-        }?.second
     }
 
     private fun compareVersions(a: String, b: String): Int {
@@ -699,12 +607,12 @@ class LiteViewModel(app: Application) : AndroidViewModel(app) {
                 if (settings.subAutoUpdateNow()) scheduleSubRefresh()
             }
         }
-        // 1.0.1.5 (BuiltInPsiphon): the built-in "Psiphon" group — one
-        // Psiphon-only profile per country — seeds on IO so the launch
-        // never waits on the bundled list unpack; the lists refresh
-        // after it so a fresh install shows the group at once.
+        // 1.0.3: the built-in "Psiphon" group is removed — delete
+        // its subscription and profiles once, on IO so the launch
+        // never waits on disk; the lists refresh after it, so an
+        // upgrade drops the group at once.
         viewModelScope.launch(Dispatchers.IO) {
-            runCatching { BuiltInPsiphon.ensure(context, repo, geo) }
+            runCatching { repo.removeBuiltInPsiphon() }
             withContext(Dispatchers.Main) {
                 refreshProfiles()
                 refreshSubscriptions()
@@ -754,8 +662,6 @@ class LiteViewModel(app: Application) : AndroidViewModel(app) {
         displayName: String? = null,
         // 3.2.10 (Aether): the single link is an Aether profile.
         aether: Boolean = false,
-        // 1.0.1.6 (Psiphon): the single link is a standalone Psiphon profile.
-        psiphon: Boolean = false,
     ) {
         if (_connection.value.state == ConnState.CONNECTING &&
             System.currentTimeMillis() - lastConnectAt < 30_000
@@ -787,9 +693,6 @@ class LiteViewModel(app: Application) : AndroidViewModel(app) {
                 // 3.2.10 (Aether): the service builds the Aether
                 // config and starts the core beside Xray.
                 if (aether) putExtra(LiteVpnService.EXTRA_AETHER, true)
-                // 1.0.1.6 (Psiphon): the service starts the
-                // standalone Psiphon core instead of Xray.
-                if (psiphon) putExtra(LiteVpnService.EXTRA_PSIPHON, true)
                 displayName?.let { putExtra(LiteVpnService.EXTRA_NAME, it) }
             }
             context.startService(intent)
@@ -828,17 +731,11 @@ class LiteViewModel(app: Application) : AndroidViewModel(app) {
                 startService(listOf(profile.link), aether = true)
                 return
             }
-            // 1.0.1.6 (Psiphon): no pre-test, no ping — the core
-            // dials Psiphon's own servers.
-            if (profile.isPsiphon) {
-                startService(listOf(profile.link), psiphon = true)
-                return
-            }
             startService(listOf(profile.link))
             return
         }
         val candidates = _profiles.value
-            .filter { !it.isAether && !it.isPsiphon && it.lastPingMs > 0 }
+            .filter { !it.isAether && it.lastPingMs > 0 }
             .sortedBy { it.lastPingMs }
             .take(5)
             .map { it.link }
@@ -846,8 +743,8 @@ class LiteViewModel(app: Application) : AndroidViewModel(app) {
             startService(emptyList(), candidates)
         } else {
             // 3.2.10 (Aether): never the fallback pick — it has no
-            // ping and no server to test. 1.0.1.6 (Psiphon): same.
-            val link = profile?.takeIf { !it.isAether && !it.isPsiphon }?.link ?: fastestProfile?.link ?: return
+            // ping and no server to test.
+            val link = profile?.takeIf { !it.isAether }?.link ?: fastestProfile?.link ?: return
             startService(listOf(link))
         }
     }
@@ -872,8 +769,8 @@ class LiteViewModel(app: Application) : AndroidViewModel(app) {
         if (_connection.value.state == ConnState.CONNECTING) return
         if (_connection.value.state == ConnState.CONNECTED) return
         // 3.2.10 (Aether): Aether profiles have no server to ping —
-        // they never join the sweep. 1.0.1.6 (Psiphon): same.
-        val list = profilesForGroup(effectiveGroupKey()).filter { !it.isAether && !it.isPsiphon }
+        // they never join the sweep.
+        val list = profilesForGroup(effectiveGroupKey()).filter { !it.isAether }
         if (list.isEmpty()) {
             _connection.update {
                 it.copy(state = ConnState.ERROR, detail = strings.getString(R.string.fastest_none))
@@ -967,8 +864,7 @@ class LiteViewModel(app: Application) : AndroidViewModel(app) {
         // single outbound, and buildAutoSelect refuses the WHOLE group
         // when one member does not build — so one Aether/custom profile
         // in "All" (or a sub) made every Auto connect fail.
-        // 1.0.1.6 (Psiphon): a Psiphon profile is no outbound either.
-        val members = profilesForGroup(groupKey).filter { !it.isAether && !it.isPsiphon && it.proto != "custom" }
+        val members = profilesForGroup(groupKey).filter { !it.isAether && it.proto != "custom" }
         if (members.isEmpty()) {
             _connection.update {
                 it.copy(state = ConnState.ERROR, detail = strings.getString(R.string.fastest_none))
@@ -1140,10 +1036,9 @@ class LiteViewModel(app: Application) : AndroidViewModel(app) {
             _connection.value.state == ConnState.CONNECTING
         ) return
         // 3.2.10 (Aether): Aether profiles have no server to test.
-        // 1.0.1.6 (Psiphon): same.
         // 3.2.12 (Amir): same scoping as testAll — only the selected
         // group's configs, not every config in the app.
-        val list = profilesForGroup(effectiveGroupKey()).filter { !it.isAether && !it.isPsiphon }
+        val list = profilesForGroup(effectiveGroupKey()).filter { !it.isAether }
         if (list.isEmpty()) return
         _isTesting.value = true
         _testProgress.value = 0 to list.size
@@ -1308,8 +1203,7 @@ class LiteViewModel(app: Application) : AndroidViewModel(app) {
         val badIds = _profiles.value.filter {
             // 3.2.10 (Aether): an Aether profile's link is not a
             // share link — it is never invalid by the parser.
-            // 1.0.1.6 (Psiphon): same for a Psiphon profile.
-            !it.isAether && !it.isPsiphon && (XrayConfig.parse(it.link) == null ||
+            !it.isAether && (XrayConfig.parse(it.link) == null ||
                 (it.lastPingMs == -1L && it.lastTestedAt > 0))
         }.map { it.id }.toSet()
         deleteProfiles(badIds)
@@ -1349,9 +1243,6 @@ class LiteViewModel(app: Application) : AndroidViewModel(app) {
 
     /** Ping one profile (3.0.0, PattNG per-config test). */
     fun testOne(profile: Profile) {
-        // 1.0.1.6 (Psiphon): a Psiphon profile has no server to
-        // ping and no delay tester — there is nothing to test.
-        if (profile.isPsiphon) return
         if (profile.id in _testingIds.value) return
         _testingIds.update { it + profile.id }
         viewModelScope.launch(Dispatchers.IO) {
@@ -1435,19 +1326,6 @@ class LiteViewModel(app: Application) : AndroidViewModel(app) {
         if (_subImport.value == SubImportState.Adding) return
         _subImport.value = SubImportState.Adding
         viewModelScope.launch(Dispatchers.IO) {
-            // 1.0.1.5 (BuiltInPsiphon): a shared built-in Psiphon
-            // link is not a fetchable address — it seeds the group
-            // locally, so a friend who receives the shared Psiphon
-            // subscription gets the whole group on import.
-            if (BuiltInPsiphon.isBuiltIn(url.trim())) {
-                runCatching { BuiltInPsiphon.ensure(context, repo, geo) }
-                withContext(Dispatchers.Main) {
-                    _subImport.value = SubImportState.Added
-                    refreshProfiles()
-                    refreshSubscriptions()
-                }
-                return@launch
-            }
             val result = repo.addSubscription(url)
             withContext(Dispatchers.Main) {
                 _subImport.value = when (result) {
@@ -1659,7 +1537,7 @@ class LiteViewModel(app: Application) : AndroidViewModel(app) {
                 if (node.isNotEmpty()) {
                     val matches = profiles.value.filter { it.name == node }
                     val exitProfile = matches.singleOrNull()
-                    if (exitProfile == null || exitProfile.isAether || exitProfile.isPsiphon) {
+                    if (exitProfile == null || exitProfile.isAether) {
                         _aetherKeysNotice.value = strings.getString(R.string.aether_keys_exit_missing, node)
                         return@launch
                     }
@@ -1820,8 +1698,6 @@ class LiteViewModel(app: Application) : AndroidViewModel(app) {
 
     /** Delete a subscription and every profile that came from it. */
     fun deleteSubscription(url: String) {
-        // 1.0.1.5: the built-in Psiphon group cannot be deleted.
-        if (BuiltInPsiphon.isBuiltIn(url)) return
         val isActive = _connection.value.state == ConnState.CONNECTED ||
             _connection.value.state == ConnState.CONNECTING
         val selected = _selectedId.value
