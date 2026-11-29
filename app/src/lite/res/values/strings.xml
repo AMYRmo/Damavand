@@ -507,6 +507,34 @@
     <string name="sub_rename_hint">نام اشتراک</string>
     <string name="sub_auto_update_label">به‌روزرسانی خودکار</string>
 
+    <!-- 1.0.9 — ZedSecure 3.2.0: subscription sheet (fa copied verbatim from ZedSecure) -->
+    <string name="subs_add">افزودن سابسکریپشن</string>
+    <string name="subs_add_and_fetch">افزودن و دریافت</string>
+    <string name="subs_existing">سابسکریپشن‌های شما</string>
+    <string name="groups_add">گروه جدید</string>
+    <string name="groups_name">نام گروه</string>
+    <string name="subs_name">نام</string>
+    <string name="subs_url">نشانی</string>
+    <string name="subs_updated">به‌روزرسانی شد: %1$d سرور</string>
+    <string name="subs_failed">به‌روزرسانی سابسکریپشن ناموفق بود</string>
+    <string name="subs_user_agent">User-Agent (اختیاری)</string>
+    <string name="subs_ua_preset">یوزر ایجنت</string>
+    <string name="subs_ua_damavand">دماوند (پیشنهادی)</string>
+    <string name="subs_ua_v2rayng">v2rayNG (پیشنهادی)</string>
+    <string name="subs_ua_singbox">sing-box</string>
+    <string name="subs_ua_custom">دلخواه</string>
+    <string name="subs_ua_hint">خیلی از ارائه‌دهنده‌ها کانفیگ‌های JSON سفارشی خود را فقط به یوزر ایجنت v2rayNG می‌دهند و به بقیه لینک ساده می‌دهند.</string>
+    <string name="subs_edit">ویرایش سابسکریپشن</string>
+    <string name="subs_preset_title">تغییر همهٔ سرورهای این اشتراک</string>
+    <string name="subs_preset_hint">هر بار که اشتراک به‌روز می‌شود اعمال می‌شود. فیلدی را خالی بگذارید تا همان مقداری که سرور می‌فرستد بماند.</string>
+    <string name="subs_preset_address">IP تمیز برای سرورهای WS، gRPC و XHTTP</string>
+    <string name="subs_preset_fingerprint">اثر انگشت TLS (fp)</string>
+    <string name="subs_preset_alpn">ALPN (auto بر اساس ترنسپورت انتخاب می‌کند)</string>
+    <string name="subs_preset_finalmask">JSON فرگمنت / finalmask (fm)</string>
+    <string name="subs_preset_ciphers">Cipher suites (cs)</string>
+    <string name="subs_preset_ech">پیکربندی ECH (ech)</string>
+    <string name="subs_imported">سابسکریپشن «%1$s» اضافه شد — %2$d سرور</string>
+
     <!-- 3.1.0 — PattNG: routing -->
     <string name="routing_title">مسیریابی</string>
     <string name="routing_mode_global">همه‌چیز از تونل</string>
