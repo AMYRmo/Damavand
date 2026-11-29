@@ -82,6 +82,8 @@ import com.amyrmo.damavand.lite.Subscription
 import com.amyrmo.damavand.lite.XrayConfig
 import com.amyrmo.damavand.lite.ui.LiteViewModel
 import com.amyrmo.damavand.lite.ui.SubError
+import com.amyrmo.damavand.lite.ui.subscriptionUsageMath
+import com.amyrmo.damavand.lite.ui.subscriptionUsageTexts
 import com.amyrmo.damavand.lite.ui.components.ChainLineIcon
 import com.amyrmo.damavand.lite.ui.components.CheckLineIcon
 import com.amyrmo.damavand.lite.ui.components.ChevronDownVector
@@ -747,14 +749,18 @@ fun ServersScreen(
                                                 expanded = chipMenuOpen,
                                                 onDismissRequest = { chipMenuOpen = false }
                                             ) {
-                                                MenuActionItem(
-                                                    labelRes = R.string.subs_update,
-                                                    enabled = true,
-                                                    onClick = {
-                                                        chipMenuOpen = false
-                                                        vm.updateSubscription(group.key)
-                                                    }
-                                                )
+                                                // Groups have nothing to fetch — no Update item.
+                                                val groupSub = subscriptions.firstOrNull { it.url == group.key }
+                                                if (groupSub?.isGroup != true) {
+                                                    MenuActionItem(
+                                                        labelRes = R.string.subs_update,
+                                                        enabled = true,
+                                                        onClick = {
+                                                            chipMenuOpen = false
+                                                            groupSub?.let { vm.updateSubscription(it.id) }
+                                                        }
+                                                    )
+                                                }
                                                 // 1.0.1.5: share the subscription's URL
                                                 // through the system sheet.
                                                 MenuActionItem(
@@ -803,9 +809,10 @@ fun ServersScreen(
                         SubscriptionCard(
                             subscription = openSub,
                             count = selectedGroup!!.profiles.size,
-                            updating = openSub.url in updatingSubs,
-                            error = subErrors[openSub.url],
-                            onRefresh = { vm.updateSubscription(openSub.url) },
+                            updating = openSub.id in updatingSubs,
+                            error = subErrors[openSub.id],
+                            showRefresh = !openSub.isGroup,
+                            onRefresh = { vm.updateSubscription(openSub.id) },
                             onOpenSubscriptions = onOpenSubscriptions,
                             modifier = Modifier.fillMaxWidth()
                         )
@@ -1438,23 +1445,21 @@ private fun SubscriptionCard(
     count: Int,
     updating: Boolean,
     error: SubError? = null,
+    showRefresh: Boolean = true,
     onRefresh: () -> Unit,
     onOpenSubscriptions: () -> Unit,
     modifier: Modifier = Modifier,
 ) {
     val context = LocalContext.current
-    // 3.2.21 (Damavand BentoProviderCard, re-imported): usage and
-    // expiry exactly as Damavand computes them — fraction from used
-    // / total, days left from the expiry epoch, alert when expired,
-    // exhausted or ≤ 3 days left.
-    val now = System.currentTimeMillis()
-    val used = subscription.usedBytes
-    val total = subscription.total
-    val fraction = if (total > 0) (used.toFloat() / total.toFloat()).coerceIn(0f, 1f) else null
-    val expireAt = subscription.expire.takeIf { it > 0 }?.let { it * 1000 }
-    val expired = expireAt != null && expireAt <= now
-    val daysLeft = expireAt?.let { ((it - now) / 86_400_000L).toInt() }
-    val exhausted = fraction != null && fraction >= 1f
+    // 1.0.9 (ZedSecure §2.1): usage and expiry from the shared math
+    // — fraction from used / total, days left from the expiry epoch,
+    // alert when expired, exhausted or ≤ 3 days left, amber warning
+    // at fraction ≥ 0.8. The ∞ rule is Damavand's own (1.0.6).
+    val math = subscriptionUsageMath(subscription)
+    val (usageText, expiryText) = subscriptionUsageTexts(subscription, math)
+    val fraction = math.fraction
+    val exhausted = math.exhausted
+    val expired = math.expired
     Column(
         modifier = modifier
             .clip(RoundedCornerShape(28.dp))
@@ -1491,33 +1496,36 @@ private fun SubscriptionCard(
             }
             Spacer(Modifier.width(8.dp))
             // 3.2.21 (Damavand): while this subscription updates,
-            // a spinner takes the sync button's place.
-            if (updating) {
-                Box(
-                    modifier = Modifier.size(44.dp),
-                    contentAlignment = Alignment.Center
-                ) {
-                    CircularProgressIndicator(
-                        modifier = Modifier.size(22.dp),
-                        color = LiteColors.accent,
-                        strokeWidth = 2.5.dp
-                    )
-                }
-            } else {
-                Box(
-                    modifier = Modifier
-                        .size(44.dp)
-                        .clip(CircleShape)
-                        .background(LiteColors.accent)
-                        .clickable(onClick = onRefresh),
-                    contentAlignment = Alignment.Center
-                ) {
-                    Icon(
-                        imageVector = RefreshVector,
-                        contentDescription = stringResource(R.string.subs_update),
-                        tint = Color.White,
-                        modifier = Modifier.size(22.dp)
-                    )
+            // a spinner takes the sync button's place. Groups have
+            // nothing to fetch, so they show no button at all.
+            if (showRefresh) {
+                if (updating) {
+                    Box(
+                        modifier = Modifier.size(44.dp),
+                        contentAlignment = Alignment.Center
+                    ) {
+                        CircularProgressIndicator(
+                            modifier = Modifier.size(22.dp),
+                            color = LiteColors.accent,
+                            strokeWidth = 2.5.dp
+                        )
+                    }
+                } else {
+                    Box(
+                        modifier = Modifier
+                            .size(44.dp)
+                            .clip(CircleShape)
+                            .background(LiteColors.accent)
+                            .clickable(onClick = onRefresh),
+                        contentAlignment = Alignment.Center
+                    ) {
+                        Icon(
+                            imageVector = RefreshVector,
+                            contentDescription = stringResource(R.string.subs_update),
+                            tint = Color.White,
+                            modifier = Modifier.size(22.dp)
+                        )
+                    }
                 }
             }
         }
@@ -1546,47 +1554,21 @@ private fun SubscriptionCard(
             ) {
                 Box(
                     Modifier
-                        .fillMaxWidth(fraction.coerceAtLeast(0.02f))
+                        .fillMaxWidth(fraction.coerceIn(0f, 1f).coerceAtLeast(0.02f))
                         .height(8.dp)
                         .clip(RoundedCornerShape(4.dp))
-                        .background(if (exhausted) LiteColors.error else LiteColors.accent)
+                        .background(
+                            if (exhausted) LiteColors.error
+                            else if (math.warning) LiteColors.amber
+                            else LiteColors.accent
+                        )
                 )
             }
         }
         // 3.2.21 (Damavand): one row — usage on the left, expiry on
         // the right; the expiry turns red when expired, exhausted or
-        // ≤ 3 days out. Shown only when either text exists.
-        // 3.2.27 (ZedSecure BentoProviderCard): the usage row shows
-        // whenever a total is reported, even with zero used so far
-        // ("0 B / 100 GB") — ZedSecure keys on used != null, and Lite
-        // reports used = 0 the same way. Only a missing total hides it.
-        val usageText = when {
-            total > 0 -> stringResource(
-                R.string.subs_usage,
-                LiteFormat.formatVolume(used),
-                LiteFormat.formatVolume(total)
-            )
-            used > 0 -> stringResource(
-                R.string.subs_usage_unlimited,
-                LiteFormat.formatVolume(used)
-            )
-            else -> null
-        }
-        val expiryText = when {
-            expired -> stringResource(R.string.subs_expired)
-            exhausted -> stringResource(R.string.subs_quota_exhausted)
-            // 1.0.6 (PattNG P76, f94e9978): the panel reports usage
-            // but no expiry — show ∞ instead of a blank. A sub with
-            // no usage info at all keeps no expiry text, so its card
-            // does not gain a lone-∞ row.
-            daysLeft == null -> if (usageText != null) "∞" else null
-            daysLeft <= 0 -> stringResource(R.string.subs_expires_today)
-            daysLeft == 1 -> stringResource(R.string.subs_one_day_left)
-            else -> stringResource(
-                R.string.subs_days_left,
-                LiteFormat.toPersian(daysLeft.toString())
-            )
-        }
+        // ≤ 3 days out, amber at the 0.8 warning tier. Shown only
+        // when either text exists.
         if (usageText != null || expiryText != null) {
             Spacer(Modifier.height(10.dp))
             Row(
@@ -1609,7 +1591,8 @@ private fun SubscriptionCard(
                         text = expiryText,
                         fontSize = 12.5.sp,
                         fontWeight = FontWeight.SemiBold,
-                        color = if (expired || exhausted || (daysLeft != null && daysLeft <= 3)) LiteColors.error else LiteColors.text,
+                        color = if (expired || exhausted) LiteColors.error
+                        else if (math.warning) LiteColors.amber else LiteColors.text,
                         fontFamily = Vazirmatn,
                         maxLines = 1
                     )
