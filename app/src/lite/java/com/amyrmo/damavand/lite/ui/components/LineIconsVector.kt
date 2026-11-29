@@ -494,3 +494,35 @@ val BalancerVector: ImageVector = buildIcon("balancer") {
         )
     )
 }
+
+/** Drag handle (1.0.11, ZedSecure reorder): two columns of three dots. */
+val DragHandleVector: ImageVector = buildIcon("drag_handle") {
+    for (x in listOf(9f, 15f)) {
+        for (y in listOf(6f, 12f, 18f)) {
+            fillPath(circleNodes(x, y, 1.4f))
+        }
+    }
+}
+
+/** QR code (1.0.11, subscription share): three finder squares + data modules. */
+val QrVector: ImageVector = buildIcon("qr") {
+    fun rect(x: Float, y: Float, w: Float, h: Float): List<PathNode> = listOf(
+        PathNode.MoveTo(x, y),
+        PathNode.LineTo(x + w, y),
+        PathNode.LineTo(x + w, y + h),
+        PathNode.LineTo(x, y + h),
+        PathNode.Close
+    )
+    // Finder squares: stroked outer, filled inner.
+    strokePath(roundRectNodes(3f, 3f, 7f, 7f, 1f))
+    strokePath(roundRectNodes(14f, 3f, 7f, 7f, 1f))
+    strokePath(roundRectNodes(3f, 14f, 7f, 7f, 1f))
+    fillPath(rect(5f, 5f, 3f, 3f))
+    fillPath(rect(16f, 5f, 3f, 3f))
+    fillPath(rect(5f, 16f, 3f, 3f))
+    // Data modules, bottom-right.
+    fillPath(rect(14f, 14f, 3f, 3f))
+    fillPath(rect(18f, 18f, 3f, 3f))
+    fillPath(rect(18f, 14f, 2f, 2f))
+    fillPath(rect(14f, 18f, 2f, 2f))
+}
