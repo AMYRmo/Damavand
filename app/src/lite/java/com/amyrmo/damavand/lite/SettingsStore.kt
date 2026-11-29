@@ -5,6 +5,7 @@ import androidx.datastore.core.DataStore
 import com.amyrmo.damavand.lite.aether.AetherKeysSettings
 import androidx.datastore.preferences.core.Preferences
 import androidx.datastore.preferences.core.booleanPreferencesKey
+import androidx.datastore.preferences.core.intPreferencesKey
 import androidx.datastore.preferences.core.edit
 import androidx.datastore.preferences.core.stringPreferencesKey
 import androidx.datastore.preferences.core.stringSetPreferencesKey
@@ -32,6 +33,10 @@ class SettingsStore(private val context: Context) {
         val KEY_AUTO_CONNECT = booleanPreferencesKey("auto_connect")
         val KEY_BATTERY_SAVER = booleanPreferencesKey("battery_saver")
         val KEY_SUB_AUTO_UPDATE = booleanPreferencesKey("sub_auto_update")
+        // 1.0.9 (ZedSecure `subscriptionUpdateIntervalHours`): the
+        // global subscription update interval, hours; a subscription's
+        // own interval (from its header) never exceeds this one.
+        val KEY_SUB_UPDATE_INTERVAL = intPreferencesKey("sub_update_interval")
         val KEY_SELECTED_PROFILE_ID = stringPreferencesKey("selected_profile_id")
         val KEY_LAST_WINNER_LINK = stringPreferencesKey("last_winner_link")
         // 3.1.0 (PattNG): connection settings.
@@ -127,6 +132,8 @@ class SettingsStore(private val context: Context) {
     val autoConnect: Flow<Boolean> = context.liteDataStore.data.map { it[KEY_AUTO_CONNECT] ?: false }
     val batterySaver: Flow<Boolean> = context.liteDataStore.data.map { it[KEY_BATTERY_SAVER] ?: true }
     val subAutoUpdate: Flow<Boolean> = context.liteDataStore.data.map { it[KEY_SUB_AUTO_UPDATE] ?: true }
+    val subUpdateIntervalHours: Flow<Int> =
+        context.liteDataStore.data.map { (it[KEY_SUB_UPDATE_INTERVAL] ?: 12).coerceIn(1, 168) }
     val selectedProfileId: Flow<String?> = context.liteDataStore.data.map { it[KEY_SELECTED_PROFILE_ID] }
     val lastWinnerLink: Flow<String?> = context.liteDataStore.data.map { it[KEY_LAST_WINNER_LINK] }
     // 3.1.0.
@@ -247,6 +254,8 @@ class SettingsStore(private val context: Context) {
     suspend fun setAutoConnect(v: Boolean) = context.liteDataStore.edit { it[KEY_AUTO_CONNECT] = v }
     suspend fun setBatterySaver(v: Boolean) = context.liteDataStore.edit { it[KEY_BATTERY_SAVER] = v }
     suspend fun setSubAutoUpdate(v: Boolean) = context.liteDataStore.edit { it[KEY_SUB_AUTO_UPDATE] = v }
+    suspend fun setSubUpdateIntervalHours(v: Int) =
+        context.liteDataStore.edit { it[KEY_SUB_UPDATE_INTERVAL] = v.coerceIn(1, 168) }
     suspend fun setSelectedProfileId(v: String?) {
         context.liteDataStore.edit {
             if (v == null) it.remove(KEY_SELECTED_PROFILE_ID) else it[KEY_SELECTED_PROFILE_ID] = v
@@ -378,6 +387,7 @@ class SettingsStore(private val context: Context) {
     suspend fun autoConnectNow(): Boolean = autoConnect.first()
     suspend fun batterySaverNow(): Boolean = batterySaver.first()
     suspend fun subAutoUpdateNow(): Boolean = subAutoUpdate.first()
+    suspend fun subUpdateIntervalHoursNow(): Int = subUpdateIntervalHours.first()
     suspend fun selectedProfileIdNow(): String? = selectedProfileId.first()
     suspend fun testUrlNow(): String = testUrl.first()
     suspend fun dnsServersNow(): String = dnsServers.first()
