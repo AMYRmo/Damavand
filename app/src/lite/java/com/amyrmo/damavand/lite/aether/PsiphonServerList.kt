@@ -70,7 +70,14 @@ object PsiphonServerList {
         val entries = File(workDir, ENTRIES_FILE)
         val mark = File(workDir, SOURCE_MARK)
         val stamp = "${source.length()}:${source.lastModified()}"
-        if (entries.isFile && mark.isFile && runCatching { mark.readText() }.getOrNull() == stamp) return entries
+        // 1.0.7 (A-9): a matching stamp used to return the cached
+        // entries with NO content check — a truncated/corrupt file
+        // was used forever. Validate first; a bad cache falls
+        // through to a fresh unpack.
+        if (entries.isFile && mark.isFile && runCatching { mark.readText() }.getOrNull() == stamp) {
+            if (isValidEntries(runCatching { entries.readText() }.getOrNull())) return entries
+            AppLog.w(TAG, "PsiphonServerList: cached entries failed validation; re-unpacking")
+        }
         return try {
             val text = unpack(source.readBytes(), signingKey)
             // The daemon and the editor may both unpack a new list; each writes under a name of its own.
@@ -84,8 +91,41 @@ object PsiphonServerList {
             entries
         } catch (e: IOException) {
             onProblem(e)
-            entries.takeIf { it.isFile }
+            // 1.0.7 (A-9): the old fallback returned the cached
+            // entries unchecked — only keep them when they validate.
+            entries.takeIf { it.isFile && isValidEntries(runCatching { it.readText() }.getOrNull()) }
         }
+    }
+
+    /**
+     * Whether [text] reads as a Psiphon entries file (1.0.7, A-9): at
+     * least one entry, and every non-blank line a hex-encoded
+     * "address port secret certificate {json}" line. A truncated or
+     * half-written file fails this.
+     */
+    internal fun isValidEntries(text: String?): Boolean {
+        if (text.isNullOrBlank()) return false
+        var valid = 0
+        var total = 0
+        for (line in text.lineSequence()) {
+            val trimmed = line.trim()
+            if (trimmed.isEmpty()) continue
+            total++
+            if (isEntryLine(trimmed)) valid++
+        }
+        return valid > 0 && valid == total
+    }
+
+    private fun isEntryLine(line: String): Boolean {
+        if (line.isEmpty() || line.length % 2 != 0) return false
+        val bytes = ByteArray(line.length / 2)
+        for (index in bytes.indices) {
+            val high = Character.digit(line[2 * index], 16)
+            val low = Character.digit(line[2 * index + 1], 16)
+            if (high < 0 || low < 0) return false
+            bytes[index] = ((high shl 4) or low).toByte()
+        }
+        return bytes.toString(Charsets.UTF_8).split(' ', limit = 5).size == 5
     }
 
     /**
