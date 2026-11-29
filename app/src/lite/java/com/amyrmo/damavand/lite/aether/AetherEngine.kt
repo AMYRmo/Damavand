@@ -542,6 +542,32 @@ object AetherEngine {
         } catch (_: Exception) {
         }
         reapOrphans(context)
+        reapChildren(context)
+    }
+
+    /**
+     * 1.0.4 (A-3): the core's children — the Psiphon client and the Tor
+     * pluggable transport — used to survive the core's death: end()
+     * only reaped libaether.so itself, so libpsiphon-tunnel-core.so /
+     * liblyrebird.so kept running, holding ports and draining battery.
+     * They are killed here, on the lifecycle executor (serialised with
+     * the next open(), so no live session's children are in scope).
+     */
+    private fun reapChildren(context: Context) {
+        val binaries = setOf(
+            File(context.applicationInfo.nativeLibraryDir, PSIPHON_BINARY_NAME).absolutePath,
+            File(context.applicationInfo.nativeLibraryDir, TRANSPORT_BINARY_NAME).absolutePath,
+        )
+        val procDir = File("/proc")
+        val entries = procDir.listFiles() ?: return
+        for (entry in entries) {
+            val pid = entry.name.toIntOrNull() ?: continue
+            if (pid == android.os.Process.myPid()) continue
+            val argv = readNulSeparated(File(entry, "cmdline")) ?: continue
+            if (argv.firstOrNull() !in binaries) continue
+            runCatching { android.os.Process.killProcess(pid) }
+            AppLog.w(TAG, "AetherCore: reaped child ${argv.firstOrNull()} pid $pid")
+        }
     }
 
     /**
