@@ -405,17 +405,56 @@ class ProfileRepository(private val context: Context) {
     /**
      * Stored subscriptions. The file used to hold a plain list of URL
      * strings (3.0.0); an old file migrates to [Subscription] objects
-     * on first read.
+     * on first read. 1.0.9 (ZedSecure): the first read after the
+     * rewrite also migrates the model — every sub without an [id]
+     * gets a UUID, the legacy `expire` (seconds) converts once into
+     * `expireAt` (ms), 0-sentinel usage figures become null ("not
+     * reported"), and duplicate URLs merge into the first row. The
+     * migrated list is written back when anything changed.
      */
     fun loadSubscriptions(): List<Subscription> {
         return try {
             if (!subscriptionsFile.exists()) return emptyList()
             val text = subscriptionsFile.readText()
-            try {
+            val raw = try {
                 json.decodeFromString<List<Subscription>>(text)
             } catch (_: Exception) {
                 json.decodeFromString<List<String>>(text).map { Subscription(url = it) }
             }
+            var changed = false
+            val seenUrls = HashSet<String>()
+            val migrated = raw.mapNotNull { sub ->
+                // Two rows with the same URL cannot be told apart —
+                // keep the first, drop the rest (their profiles link
+                // by URL, so nothing is lost).
+                if (!seenUrls.add(sub.url)) {
+                    changed = true
+                    return@mapNotNull null
+                }
+                var s = sub
+                if (s.id.isBlank()) {
+                    s = s.copy(id = java.util.UUID.randomUUID().toString())
+                    changed = true
+                }
+                if (s.expireAt == null && s.expire > 0) {
+                    s = s.copy(expireAt = s.expire * 1000, expire = 0)
+                    changed = true
+                } else if (s.expire != 0L) {
+                    s = s.copy(expire = 0)
+                    changed = true
+                }
+                if (s.upload == 0L || s.download == 0L || s.total == 0L) {
+                    s = s.copy(
+                        upload = s.upload?.takeIf { it != 0L },
+                        download = s.download?.takeIf { it != 0L },
+                        total = s.total?.takeIf { it != 0L },
+                    )
+                    changed = true
+                }
+                s
+            }
+            if (changed) saveSubscriptions(migrated)
+            migrated
         } catch (_: Exception) {
             // 1.0.4 (C-4): see loadProfiles — preserve the corrupt bytes.
             preserveCorrupt(subscriptionsFile)
@@ -430,19 +469,105 @@ class ProfileRepository(private val context: Context) {
         }
     }
 
-    fun renameSubscription(url: String, name: String) {
+    fun subscriptionById(id: String): Subscription? =
+        loadSubscriptions().firstOrNull { it.id == id }
+
+    /**
+     * Create a manual group (1.0.9, ZedSecure `addGroup`): a
+     * subscription with a `group://<id>` URL, never fetched.
+     * Profiles join it through [moveToGroup].
+     */
+    fun addGroup(name: String): Subscription {
+        val id = java.util.UUID.randomUUID().toString()
+        val group = Subscription(
+            id = id,
+            url = "group://$id",
+            name = name.trim(),
+        )
         synchronized(fileLock) {
-            saveSubscriptions(loadSubscriptions().map {
-                if (it.url == url) it.copy(name = name.trim()) else it
+            saveSubscriptions(loadSubscriptions() + group)
+        }
+        return group
+    }
+
+    /** Move profiles into a group (or back to Manual with ""). */
+    fun moveToGroup(profileIds: Set<String>, groupUrl: String) {
+        if (profileIds.isEmpty()) return
+        synchronized(fileLock) {
+            saveProfiles(loadProfiles().map {
+                if (it.id in profileIds) it.copy(subscriptionUrl = groupUrl) else it
             })
         }
     }
 
-    fun setSubscriptionAutoUpdate(url: String, autoUpdate: Boolean) {
+    fun renameSubscription(id: String, name: String) {
         synchronized(fileLock) {
             saveSubscriptions(loadSubscriptions().map {
-                if (it.url == url) it.copy(autoUpdate = autoUpdate) else it
+                if (it.id == id) it.copy(name = name.trim()) else it
             })
+        }
+    }
+
+    /**
+     * Edit a subscription's name, User-Agent, URL and preset (1.0.9,
+     * ZedSecure `editSubscription`). Returns true when the preset
+     * changed — the caller then re-fetches the subscription, because
+     * the preset applies to every link on every update. When the URL
+     * changes, the profiles' linkage moves with it (atomically, under
+     * the same lock), so a URL edit never orphans the servers.
+     */
+    fun editSubscription(
+        id: String,
+        name: String,
+        userAgent: String?,
+        url: String,
+        preset: SubscriptionPreset,
+    ): Boolean {
+        val trimmedUrl = url.trim()
+        var presetChanged = false
+        synchronized(fileLock) {
+            val subs = loadSubscriptions()
+            val old = subs.firstOrNull { it.id == id } ?: return false
+            presetChanged = old.preset != preset
+            val newUrl = trimmedUrl.ifBlank { old.url }
+            saveSubscriptions(subs.map {
+                if (it.id == id) it.copy(
+                    name = name.trim(),
+                    userAgent = userAgent?.trim()?.takeIf { it.isNotEmpty() },
+                    url = newUrl,
+                    preset = preset,
+                ) else it
+            })
+            if (newUrl != old.url) {
+                saveProfiles(loadProfiles().map {
+                    if (it.subscriptionUrl == old.url) it.copy(subscriptionUrl = newUrl) else it
+                })
+            }
+        }
+        return presetChanged
+    }
+
+    fun setSubscriptionAutoUpdate(id: String, autoUpdate: Boolean) {
+        synchronized(fileLock) {
+            saveSubscriptions(loadSubscriptions().map {
+                if (it.id == id) it.copy(autoUpdate = autoUpdate) else it
+            })
+        }
+    }
+
+    /** Reorder the subscription list (1.0.9, ZedSecure
+     * `moveSubscription`): move [fromId] to the position [toId]
+     * currently occupies. */
+    fun moveSubscription(fromId: String, toId: String) {
+        if (fromId == toId) return
+        synchronized(fileLock) {
+            val subs = loadSubscriptions().toMutableList()
+            val from = subs.indexOfFirst { it.id == fromId }
+            val to = subs.indexOfFirst { it.id == toId }
+            if (from < 0 || to < 0) return
+            val moved = subs.removeAt(from)
+            subs.add(to, moved)
+            saveSubscriptions(subs)
         }
     }
 
@@ -451,10 +576,11 @@ class ProfileRepository(private val context: Context) {
      * profiles are NOT blocklisted — the subscription itself is gone,
      * so a refresh can never resurrect them.
      */
-    fun deleteSubscription(url: String) {
+    fun removeSubscription(id: String) {
         synchronized(fileLock) {
-            saveSubscriptions(loadSubscriptions().filter { it.url != url })
-            val remaining = loadProfiles().filter { it.subscriptionUrl != url }
+            val sub = loadSubscriptions().firstOrNull { it.id == id } ?: return
+            saveSubscriptions(loadSubscriptions().filter { it.id != id })
+            val remaining = loadProfiles().filter { it.subscriptionUrl != sub.url }
             saveProfiles(remaining)
             // Drop any chain member that no longer exists; a chain left
             // with fewer than two members is deleted outright.
@@ -467,13 +593,39 @@ class ProfileRepository(private val context: Context) {
         }
     }
 
-    /** Re-fetch ONE subscription and merge (dedupe by link). */
-    fun refreshOne(url: String): FetchResult {
+    /** Apply parsed response-header meta to a subscription (1.0.9,
+     * ZedSecure `withMeta`, with one Damavand difference: fields are
+     * merged only when the header reported them — a partial header
+     * (only `expire=…`, say) must not zero the stored usage figures
+     * (1.0.1.2 #89). A subscription whose name is still blank or the
+     * auto-derived host is renamed to the panel's `profile-title`. */
+    private fun Subscription.withMeta(meta: SubUserInfo): Subscription {
+        val host = url.substringAfter("://").substringBefore("/").substringBefore("?")
+        val unnamed = name.isBlank() || name == host
+        return copy(
+            name = if (unnamed && meta.title.isNotBlank()) meta.title else name,
+            upload = meta.upload ?: upload,
+            download = meta.download ?: download,
+            total = meta.total ?: total,
+            expireAt = meta.expireAt ?: expireAt,
+            updateIntervalHours = meta.updateIntervalHours ?: updateIntervalHours,
+            websiteUrl = meta.websiteUrl.ifBlank { websiteUrl },
+            supportUrl = meta.supportUrl.ifBlank { supportUrl },
+            title = meta.title.ifBlank { title },
+        )
+    }
+
+    /** Re-fetch ONE subscription (by id) and merge (dedupe by link).
+     * A group returns an empty success — there is nothing to fetch. */
+    fun refreshOne(id: String): FetchResult {
+        val sub = subscriptionById(id) ?: return FetchResult.NetworkError
+        if (sub.isGroup) return FetchResult.Ok(emptyList(), 0, null)
         // Network first, OUTSIDE the lock — the merge below is the
         // only part that touches files (3.1.1).
-        return when (val fetched = fetchSubscription(url)) {
+        return when (val fetched = fetchSubscription(sub)) {
             is FetchResult.Ok -> {
                 synchronized(fileLock) {
+                    val url = sub.url
                     val existing = loadProfiles()
                     val blocked = loadDeletedLinkIds()
                     val fresh = fetched.profiles.filter { !isDeletedLink(blocked, it.link) }
@@ -506,7 +658,7 @@ class ProfileRepository(private val context: Context) {
                     }
                     saveProfiles(kept + freshWithPing)
                     // Prune chains whose members vanished with the
-                    // removed servers (same rule as deleteSubscription).
+                    // removed servers (same rule as removeSubscription).
                     val alive = (kept + freshWithPing).map { it.id }.toSet()
                     val pruned = loadChains().mapNotNull { chain ->
                         val members = chain.memberIds.filter { it in alive }
@@ -515,16 +667,13 @@ class ProfileRepository(private val context: Context) {
                     saveChains(pruned)
                     val info = fetched.userInfo
                     saveSubscriptions(loadSubscriptions().map {
-                        if (it.url == url) it.copy(
-                            lastUpdated = System.currentTimeMillis(),
-                            upload = info?.upload ?: it.upload,
-                            download = info?.download ?: it.download,
-                            total = info?.total ?: it.total,
-                            expire = info?.expire ?: it.expire,
-                            websiteUrl = info?.websiteUrl?.ifBlank { it.websiteUrl } ?: it.websiteUrl,
-                            supportUrl = info?.supportUrl?.ifBlank { it.supportUrl } ?: it.supportUrl,
-                            title = info?.title?.ifBlank { it.title } ?: it.title,
-                        ) else it
+                        if (it.id == id) {
+                            val updated = if (info != null) it.withMeta(info) else it
+                            updated.copy(
+                                lastUpdated = System.currentTimeMillis(),
+                                serverCount = freshWithPing.size,
+                            )
+                        } else it
                     })
                     // 1.0.7 (C-19): report what was actually STORED
                     // (post-dedupe, post-deleted-filter), not the
@@ -582,27 +731,25 @@ class ProfileRepository(private val context: Context) {
      * which tries the default route first and then every non-VPN network
      * underneath it — so a subscription loads whether the VPN is on or
      * off, even when one of the two paths is broken (2.0.2). Also
-     * returns the parsed `subscription-userinfo` header when the
-     * panel sends one (3.2.0, subscription card). The third element is
-     * the HTTP status when the server answered with an error (1.0.1.2,
-     * #111) — null on transport failure or success.
+     * returns the parsed subscription headers when the panel sends
+     * them (1.0.9, ZedSecure `SubscriptionHeaders.parse`). The third
+     * element is the HTTP status when the server answered with an
+     * error (1.0.1.2, #111) — null on transport failure or success.
      */
-    private fun fetchBody(url: String): Triple<String?, SubUserInfo?, Int?> {
-        val outcome = HttpFetch.openConnectionDetailed(context, url, 15_000, 30_000, "DamavandLite/2.0.2")
+    private fun fetchBody(url: String, userAgent: String): Triple<String?, SubUserInfo?, Int?> {
+        val outcome = HttpFetch.openConnectionDetailed(context, url, 15_000, 30_000, userAgent)
         if (outcome is HttpFetch.Outcome.HttpError) return Triple(null, null, outcome.status)
         val conn = (outcome as? HttpFetch.Outcome.Ok)?.connection
             ?: return Triple(null, null, null)
         return try {
-            val userInfo = parseUserInfo(conn.getHeaderField("subscription-userinfo"))
-            // 3.2.27 (ZedSecure SubscriptionHeaders): `profile-title`
-            // is its own header, not part of subscription-userinfo.
-            val title = decodeProfileTitle(conn.getHeaderField("profile-title"))
-            // 1.0.1.2 (#76): the title used to ride only on a
-            // userInfo — with no subscription-userinfo header the
-            // panel's profile-title was dropped entirely. Attach it
-            // even when userInfo is null.
-            val info = userInfo?.copy(title = title)
-                ?: title.takeIf { it.isNotBlank() }?.let { SubUserInfo(title = it) }
+            val headers = mapOf(
+                "subscription-userinfo" to conn.getHeaderField("subscription-userinfo"),
+                "profile-title" to conn.getHeaderField("profile-title"),
+                "profile-update-interval" to conn.getHeaderField("profile-update-interval"),
+                "support-url" to conn.getHeaderField("support-url"),
+                "profile-web-page-url" to conn.getHeaderField("profile-web-page-url"),
+            ).mapNotNull { (k, v) -> v?.let { k to it } }.toMap()
+            val info = SubscriptionHeaders.parse(headers)
             // 1.0.7 (C-20): never load an unbounded body into memory
             // — a hostile/misbehaving panel could OOM the app. A
             // subscription is text; 10 MB is far above any real one.
@@ -617,89 +764,72 @@ class ProfileRepository(private val context: Context) {
     }
 
     /**
-     * Decode a `profile-title` header value (3.2.27, ZedSecure
-     * SubscriptionHeaders.decodeTitle verbatim): a `base64:` prefix
-     * decodes as standard Base64, then URL-safe; a Latin-1 string
-     * with high bytes re-decodes as UTF-8; anything else is used
-     * raw. At most 60 chars, whitespace collapsed.
-     */
-    private fun decodeProfileTitle(header: String?): String {
-        val raw = header?.trim().orEmpty()
-        if (raw.isEmpty()) return ""
-        val decoded = if (raw.startsWith("base64:", ignoreCase = true)) {
-            val payload = raw.substring("base64:".length).trim()
-            runCatching {
-                java.util.Base64.getDecoder().decode(payload).decodeToString()
-            }.recoverCatching {
-                java.util.Base64.getUrlDecoder().decode(payload).decodeToString()
-            }.getOrNull() ?: return ""
-        } else if (raw.all { it.code < 256 } && raw.any { it.code >= 128 }) {
-            val bytes = ByteArray(raw.length) { raw[it].code.toByte() }
-            bytes.decodeToString().takeIf { '�' !in it } ?: raw
-        } else {
-            raw
-        }
-        return decoded.trim().replace(Regex("\\s+"), " ").take(60).takeIf { it.isNotEmpty() } ?: ""
-    }
-
-    /** Parse `upload=…; download=…; total=…; expire=…` (bytes, epoch s),
-     *  plus `profile-web-page-url=…` / `support-url=…` (3.2.1). */
-    private fun parseUserInfo(header: String?): SubUserInfo? {
-        if (header.isNullOrBlank()) return null
-        var upload: Long? = null
-        var download: Long? = null
-        var total: Long? = null
-        var expire: Long? = null
-        var websiteUrl = ""
-        var supportUrl = ""
-        for (part in header.split(';')) {
-            val kv = part.trim().split('=', limit = 2)
-            if (kv.size != 2) continue
-            val key = kv[0].trim().lowercase()
-            val raw = kv[1].trim()
-            when (key) {
-                "profile-web-page-url" -> websiteUrl = raw
-                "support-url" -> supportUrl = raw
-                else -> {
-                    val value = raw.toLongOrNull() ?: continue
-                    when (key) {
-                        "upload" -> upload = value
-                        "download" -> download = value
-                        "total" -> total = value
-                        "expire" -> expire = value
-                    }
-                }
-            }
-        }
-        return SubUserInfo(upload, download, total, expire, websiteUrl, supportUrl)
-    }
-
-    /**
-     * Fetch one subscription URL and return the profiles it contains.
+     * Fetch one subscription and return the profiles it contains.
      * The body may be plain text (one link per line) or base64-encoded.
      * Tries the URL as given (normalized), then its jsDelivr mirror.
+     *
+     * 1.0.9 (ZedSecure `updateSubscription`): when the first attempt
+     * yields no profiles, the other User-Agents are retried in order
+     * (v2rayNG → Damavand → sing-box SFA, skipping duplicates and
+     * byte-identical bodies) — many providers only send their JSON
+     * custom configs to the v2rayNG UA. A retry's headers replace the
+     * first attempt's only when they actually report something.
+     * The subscription's preset rewrites every imported link before
+     * it is parsed, so a preset survives panel refreshes.
      */
-    fun fetchSubscription(url: String): FetchResult {
-        val normalized = normalizeSubUrl(url)
+    fun fetchSubscription(sub: Subscription): FetchResult {
+        val normalized = normalizeSubUrl(sub.url)
         val candidates = listOfNotNull(normalized, jsDelivrMirror(normalized)).distinct()
+        val userAgents = SubscriptionUserAgents.retryChain(
+            SubscriptionUserAgents.resolve(sub.userAgent)
+        )
         var anyBody = false
         var maxSkipped = 0
         var lastHttpStatus: Int? = null
-        for (candidate in candidates) {
-            val (body, userInfo, httpStatus) = fetchBody(candidate)
-            if (httpStatus != null) lastHttpStatus = httpStatus
-            if (body == null) continue
-            anyBody = true
-            val text = decodeSubscriptionBody(body)
-            val (profiles, skippedHere) = parseLinks(text, url)
-            // 1.0.7 (C-22): the Ok count belongs to THIS candidate's
-            // body (#112 — a failed candidate's count must not ride
-            // on a successful fetch). But when NO candidate yields
-            // profiles, the NoUsableLinks count is the largest seen,
-            // not the last candidate's — a mirror with 0 links used
-            // to hide the primary's 5 unsupported ones.
-            maxSkipped = maxOf(maxSkipped, skippedHere)
-            if (profiles.isNotEmpty()) return FetchResult.Ok(profiles, skippedHere, userInfo)
+        var firstMeta: SubUserInfo? = null
+        val seenBodies = HashSet<String>()
+        for (ua in userAgents) {
+            var bodyThisUa = false
+            var httpThisUa: Int? = null
+            for (candidate in candidates) {
+                val (body, userInfo, httpStatus) = fetchBody(candidate, ua)
+                if (httpStatus != null) {
+                    lastHttpStatus = httpStatus
+                    httpThisUa = httpStatus
+                }
+                if (body == null) continue
+                anyBody = true
+                bodyThisUa = true
+                if (firstMeta == null) firstMeta = userInfo
+                // A retry whose body is byte-identical to one already
+                // seen cannot yield different profiles — skip it.
+                if (!seenBodies.add(body)) continue
+                val text = decodeSubscriptionBody(body)
+                val presetText = if (sub.preset.isEmpty) text else text.lines().joinToString("\n") { line ->
+                    if ("://" in line) sub.preset.apply(line) else line
+                }
+                val (profiles, skippedHere) = parseLinks(presetText, sub.url)
+                // 1.0.7 (C-22): the Ok count belongs to THIS candidate's
+                // body (#112 — a failed candidate's count must not ride
+                // on a successful fetch). But when NO candidate yields
+                // profiles, the NoUsableLinks count is the largest seen,
+                // not the last candidate's — a mirror with 0 links used
+                // to hide the primary's 5 unsupported ones.
+                maxSkipped = maxOf(maxSkipped, skippedHere)
+                if (profiles.isNotEmpty()) {
+                    // A later UA's headers win only when they report
+                    // something; otherwise the first attempt's meta
+                    // (which may hold the usage figures) stands.
+                    val meta = if (userInfo != null && !userInfo.isEmpty) userInfo else firstMeta
+                    return FetchResult.Ok(profiles, skippedHere, meta)
+                }
+            }
+            // No body AND no HTTP answer from this UA on any candidate
+            // means the transport itself failed (network down) — a
+            // different User-Agent cannot fix that, so stop retrying.
+            // A body with no profiles, or an HTTP error (a panel may
+            // 403 an unknown UA), is worth one more UA.
+            if (!bodyThisUa && httpThisUa == null) break
         }
         return if (anyBody) {
             FetchResult.NoUsableLinks(maxSkipped)
@@ -848,17 +978,25 @@ class ProfileRepository(private val context: Context) {
      * the profiles are already merged (the list holds the newly added
      * ones, which may be empty when everything was already imported).
      * Anything that is not an http(s) URL is treated as pasted config
-     * link(s) instead (2.0.2).
+     * link(s) instead (2.0.2). 1.0.9: the name and User-Agent may be
+     * given up front (the sheet's add form); a blank name takes the
+     * panel's `profile-title` when the panel sends one, else the host.
      */
-    fun addSubscription(url: String): FetchResult {
+    fun addSubscription(url: String, name: String = "", userAgent: String? = null): FetchResult {
         val trimmed = url.trim()
         if (trimmed.isEmpty()) return FetchResult.NetworkError
         if (!trimmed.startsWith("http://") && !trimmed.startsWith("https://")) {
             return addSingleLinks(trimmed)
         }
         // Network first, OUTSIDE the lock — the merge below is the
-        // only part that touches files (3.1.1).
-        return when (val fetched = fetchSubscription(trimmed)) {
+        // only part that touches files (3.1.1). The fetch runs against
+        // a transient subscription carrying the chosen User-Agent.
+        val probe = Subscription(
+            id = "",
+            url = trimmed,
+            userAgent = userAgent?.trim()?.takeIf { it.isNotEmpty() },
+        )
+        return when (val fetched = fetchSubscription(probe)) {
             is FetchResult.Ok -> {
                 synchronized(fileLock) {
                     val existing = loadProfiles()
@@ -871,36 +1009,26 @@ class ProfileRepository(private val context: Context) {
                     val subs = loadSubscriptions()
                     val info = fetched.userInfo
                     if (subs.none { it.url == trimmed }) {
-                        val name = trimmed.substringAfter("://").substringBefore("/").substringBefore("?")
-                        saveSubscriptions(
-                            subs + Subscription(
-                                url = trimmed,
-                                name = name,
-                                lastUpdated = System.currentTimeMillis(),
-                                upload = info?.upload ?: 0,
-                                download = info?.download ?: 0,
-                                total = info?.total ?: 0,
-                                expire = info?.expire ?: 0,
-                                websiteUrl = info?.websiteUrl ?: "",
-                                supportUrl = info?.supportUrl ?: "",
-                                title = info?.title ?: "",
-                            )
+                        val host = trimmed.substringAfter("://").substringBefore("/").substringBefore("?")
+                        val count = existing.count { it.subscriptionUrl == trimmed } + fresh.size
+                        val created = Subscription(
+                            id = java.util.UUID.randomUUID().toString(),
+                            url = trimmed,
+                            name = name.trim().ifBlank { info?.title?.ifBlank { host } ?: host },
+                            lastUpdated = System.currentTimeMillis(),
+                            userAgent = probe.userAgent,
+                            serverCount = count,
                         )
+                        val stored = if (info != null) created.withMeta(info) else created
+                        saveSubscriptions(subs + stored)
                     } else if (info != null) {
                         saveSubscriptions(subs.map {
-                            if (it.url == trimmed) it.copy(
-                                lastUpdated = System.currentTimeMillis(),
-                                upload = info.upload ?: it.upload,
-                                download = info.download ?: it.download,
-                                total = info.total ?: it.total,
-                                expire = info.expire ?: it.expire,
-                                websiteUrl = info.websiteUrl.ifBlank { it.websiteUrl },
-                                supportUrl = info.supportUrl.ifBlank { it.supportUrl },
-                                // 1.0.1.2 (#76): re-adding an existing
-                                // subscription kept every userinfo field
-                                // except the title.
-                                title = info.title.ifBlank { it.title },
-                            ) else it
+                            if (it.url == trimmed) {
+                                it.withMeta(info).copy(
+                                    lastUpdated = System.currentTimeMillis(),
+                                    serverCount = existing.count { p -> p.subscriptionUrl == trimmed } + fresh.size,
+                                )
+                            } else it
                         })
                     }
                     FetchResult.Ok(fresh, fetched.skippedUnsupported, info)
@@ -915,7 +1043,7 @@ class ProfileRepository(private val context: Context) {
      * removed — delete its subscription (marker URL
      * "builtin://psiphon") and every standalone Psiphon profile
      * (proto "psiphon", whatever group it sits in), and prune chains
-     * the same way [deleteSubscription] does. Safe to run on every
+     * the same way [removeSubscription] does. Safe to run on every
      * launch: a second run finds nothing to delete.
      */
     fun removeBuiltInPsiphon() {
@@ -940,19 +1068,28 @@ class ProfileRepository(private val context: Context) {
     data class RefreshAllResult(
         /** Profiles newly added across all subscriptions. */
         val added: Int,
-        /** The fetch result per subscription URL. */
+        /** The fetch result per subscription id. */
         val perSub: Map<String, FetchResult>,
     )
 
     /** Re-fetch every stored subscription (that has auto-update on) and merge (dedupe by link). */
     fun refreshAll(): Int = refreshAllDetailed().added
 
-    /** [refreshAll], also reporting each subscription's fetch result (issue #98). */
-    fun refreshAllDetailed(): RefreshAllResult {
+    /**
+     * [refreshAll], also reporting each subscription's fetch result (issue #98).
+     * 1.0.9 (ZedSecure `updateDueSubscriptions`): with [onlyDue],
+     * only subscriptions whose interval has elapsed are refreshed —
+     * the background worker's path; a manual "update all" passes
+     * false. [globalHours] is the global update interval (Settings).
+     */
+    fun refreshAllDetailed(onlyDue: Boolean = false, globalHours: Int = 12): RefreshAllResult {
         // Fetch everything first (network, OUTSIDE the lock), then
         // merge once under the lock (3.1.1).
+        val now = System.currentTimeMillis()
         val subs = loadSubscriptions()
-        val fetched = subs.filter { it.autoUpdate }.map { it to fetchSubscription(it.url) }
+            .filter { it.autoUpdate && !it.isGroup }
+            .filter { !onlyDue || SubscriptionSchedule.isDue(it, globalHours, now) }
+        val fetched = subs.map { it to fetchSubscription(it) }
         synchronized(fileLock) {
             var added = 0
             val existing = loadProfiles()
@@ -968,15 +1105,17 @@ class ProfileRepository(private val context: Context) {
             // write-back below, so a concurrent add/rename is not
             // undone either.)
             val currentSubs = loadSubscriptions()
-            val currentUrls = currentSubs.map { it.url }.toSet()
+            val currentIds = currentSubs.map { it.id }.toSet()
+            val counts = HashMap<String, Int>()
             for ((sub, result) in fetched) {
                 if (result !is FetchResult.Ok) continue
-                if (sub.url !in currentUrls) continue
+                if (sub.id !in currentIds) continue
                 // 1.0.1.2 (#90): REPLACE this subscription's profiles
                 // instead of appending — removed/renamed servers on
                 // the panel used to linger and duplicate.
                 merged.removeAll { it.subscriptionUrl == sub.url }
                 mergedLinks.retainAll(merged.map { it.link }.toSet())
+                var stored = 0
                 for (p in result.profiles) {
                     if (isDeletedLink(blocked, p.link)) continue
                     // 1.0.1.18 (H4): skip a link another subscription
@@ -993,7 +1132,9 @@ class ProfileRepository(private val context: Context) {
                         )
                     )
                     mergedLinks.add(p.link)
+                    stored++
                 }
+                counts[sub.id] = stored
             }
             // 1.0.1.18 (M2): save whenever the content changed, not
             // only on size/add count — a pure panel rename (same links,
@@ -1010,35 +1151,38 @@ class ProfileRepository(private val context: Context) {
             }
             saveChains(pruned)
             if (currentSubs.isNotEmpty()) {
-                val infoByUrl = fetched.mapNotNull { (sub, result) ->
-                    (result as? FetchResult.Ok)?.userInfo?.let { sub.url to it }
+                val infoById = fetched.mapNotNull { (sub, result) ->
+                    (result as? FetchResult.Ok)?.userInfo?.let { sub.id to it }
                 }.toMap()
                 // 1.0.1.2 (#97): only subscriptions whose fetch actually
                 // succeeded get a new "last updated" stamp — failed
                 // ones and auto-update-off ones kept being stamped
                 // before, which hid that they had never refreshed.
-                val okUrls = fetched.filter { it.second is FetchResult.Ok }.map { it.first.url }.toSet()
+                val okIds = fetched.filter { it.second is FetchResult.Ok }.map { it.first.id }.toSet()
                 saveSubscriptions(currentSubs.map { sub ->
-                    if (sub.url !in okUrls) sub
+                    if (sub.id !in okIds) sub
                     else {
-                        val info = infoByUrl[sub.url]
-                        sub.copy(
+                        val info = infoById[sub.id]
+                        val updated = if (info != null) sub.withMeta(info) else sub
+                        updated.copy(
                             lastUpdated = System.currentTimeMillis(),
-                            upload = info?.upload ?: sub.upload,
-                            download = info?.download ?: sub.download,
-                            total = info?.total ?: sub.total,
-                            expire = info?.expire ?: sub.expire,
-                            websiteUrl = info?.websiteUrl?.ifBlank { sub.websiteUrl } ?: sub.websiteUrl,
-                            supportUrl = info?.supportUrl?.ifBlank { sub.supportUrl } ?: sub.supportUrl,
-                            // 1.0.1.2 (#76): the background merge copied
-                            // every userinfo field except the title — a
-                            // refresh silently dropped it.
-                            title = info?.title?.ifBlank { sub.title } ?: sub.title,
+                            serverCount = counts[sub.id] ?: sub.serverCount,
                         )
                     }
                 })
             }
-            return RefreshAllResult(added, fetched.associate { it.first.url to it.second })
+            return RefreshAllResult(added, fetched.associate { it.first.id to it.second })
         }
     }
+
+    /** Refresh every due subscription, sequentially (1.0.9, ZedSecure
+     * `updateDueSubscriptions`) — the background worker's path.
+     * Returns the number of profiles newly added. */
+    fun updateDueSubscriptions(globalHours: Int): Int =
+        refreshAllDetailed(onlyDue = true, globalHours = globalHours).added
+
+    /** Refresh every auto-update subscription (1.0.9, ZedSecure
+     * `updateAllSubscriptions`) — the manual "update all" path.
+     * Returns the number of profiles newly added. */
+    fun updateAllSubscriptions(): Int = refreshAllDetailed().added
 }
