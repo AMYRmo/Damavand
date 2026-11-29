@@ -39,6 +39,7 @@ import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.alpha
+import androidx.compose.ui.draw.clip
 import androidx.compose.ui.geometry.Offset
 import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.graphics.Path
@@ -59,9 +60,12 @@ import com.amyrmo.damavand.lite.AutoSelectIds
 import com.amyrmo.damavand.lite.Chain
 import com.amyrmo.damavand.lite.Profile
 import com.amyrmo.damavand.lite.R
+import com.amyrmo.damavand.lite.Subscription
 import com.amyrmo.damavand.lite.ui.ConnState
 import com.amyrmo.damavand.lite.ui.ConnectionUiState
 import com.amyrmo.damavand.lite.ui.LiteViewModel
+import com.amyrmo.damavand.lite.ui.subscriptionUsageMath
+import com.amyrmo.damavand.lite.ui.subscriptionUsageTexts
 import com.amyrmo.damavand.lite.ui.components.BoltIcon
 import com.amyrmo.damavand.lite.ui.components.ChainLineIcon
 import com.amyrmo.damavand.lite.ui.components.ChevronForwardIcon
@@ -204,6 +208,24 @@ fun SummitHomeScreen(
                 onClick = onGoToServers,
                 onAddSubscription = { showAddSub = true }
             )
+        }
+        // 1.0.9 (ZedSecure `BentoSubscriptionStrip`): the active
+        // server's subscription — title, usage bar, usage + expiry —
+        // directly under the server card. It follows the active
+        // profile's subscription, including an Auto-Select group
+        // scoped to one. Hidden when the sub reports no usage or
+        // expiry at all (the strip itself decides that).
+        val subscriptions by vm.subscriptions.collectAsState()
+        val stripSub = when {
+            selectedAutoId != null && autoGroupKey != null ->
+                subscriptions.firstOrNull { it.url == autoGroupKey }
+            profile != null ->
+                subscriptions.firstOrNull { it.url == profile.subscriptionUrl }
+            else -> null
+        }?.takeIf { !it.isGroup }
+        if (stripSub != null) {
+            Spacer(Modifier.height(12.dp))
+            SubscriptionStrip(sub = stripSub, onClick = onGoToServers)
         }
         if (showAutoSheet && selectedAutoId != null && autoGroupKey != null) {
             AutoSelectSheet(
@@ -631,6 +653,87 @@ private fun StatDivider() {
 // ---- Server card (§4.4) ----
 
 @Composable
+/**
+ * The subscription strip under the server card (1.0.9, ZedSecure
+ * `BentoSubscriptionStrip` in Damavand styling): the panel title (or
+ * the subscription name), the expiry text right-aligned, a 6 dp usage
+ * bar, and the usage text below. The whole strip taps through to the
+ * servers screen. Renders nothing when the subscription reports no
+ * usage and no expiry.
+ */
+@Composable
+private fun SubscriptionStrip(sub: Subscription, onClick: () -> Unit) {
+    val math = subscriptionUsageMath(sub)
+    val (usageText, expiryText) = subscriptionUsageTexts(sub, math)
+    if (usageText == null && expiryText == null) return
+    Column(
+        modifier = Modifier
+            .fillMaxWidth()
+            .clip(RoundedCornerShape(28.dp))
+            .background(LiteColors.surface)
+            .border(1.dp, LiteColors.hairline, RoundedCornerShape(28.dp))
+            .clickable(onClick = onClick)
+            .padding(horizontal = 18.dp, vertical = 14.dp)
+    ) {
+        Row(verticalAlignment = Alignment.CenterVertically) {
+            Text(
+                text = sub.title.ifBlank { sub.displayName },
+                fontSize = 15.sp,
+                fontWeight = FontWeight.Bold,
+                color = LiteColors.text,
+                fontFamily = Vazirmatn,
+                maxLines = 1,
+                overflow = TextOverflow.Ellipsis,
+                modifier = Modifier.weight(1f)
+            )
+            if (expiryText != null) {
+                Text(
+                    text = expiryText,
+                    fontSize = 12.5.sp,
+                    fontWeight = FontWeight.SemiBold,
+                    color = if (math.expired || math.exhausted) LiteColors.error
+                    else if (math.alert) LiteColors.amber else LiteColors.textSecondary,
+                    fontFamily = Vazirmatn,
+                    maxLines = 1
+                )
+            }
+        }
+        if (math.fraction != null) {
+            Spacer(Modifier.height(10.dp))
+            Box(
+                Modifier
+                    .fillMaxWidth()
+                    .height(6.dp)
+                    .clip(RoundedCornerShape(3.dp))
+                    .background(LiteColors.surface2)
+            ) {
+                Box(
+                    Modifier
+                        .fillMaxWidth(math.fraction.coerceIn(0f, 1f).coerceAtLeast(0.02f))
+                        .height(6.dp)
+                        .clip(RoundedCornerShape(3.dp))
+                        .background(
+                            if (math.exhausted || (math.fraction ?: 0f) >= 0.9f) LiteColors.error
+                            else LiteColors.accent
+                        )
+                )
+            }
+        }
+        if (usageText != null) {
+            Spacer(Modifier.height(8.dp))
+            Text(
+                text = usageText,
+                fontSize = 12.5.sp,
+                fontWeight = FontWeight.Medium,
+                color = LiteColors.text,
+                fontFamily = Vazirmatn,
+                maxLines = 1,
+                overflow = TextOverflow.Ellipsis
+            )
+        }
+    }
+}
+
 private fun ServerCard(
     profile: Profile?,
     chain: Chain? = null,
