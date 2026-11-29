@@ -30,6 +30,20 @@ object AetherDelayTester {
     /** The whole test, tunnel start included (PattNG's TEST_BUDGET_MS). */
     private const val TEST_BUDGET_MS = 12_000L
 
+    /**
+     * 1.0.7 (A-8): Psiphon scans and Tor bootstraps take far longer
+     * than 12 s — with the plain budget they ALWAYS scored -1 and
+     * fastest-connect never picked them, while a real connect of the
+     * same profile waited without a limit (A-1). Slow carriers get
+     * a 60 s budget; the plain 12 s stays for the rest.
+     */
+    private const val SLOW_TEST_BUDGET_MS = 60_000L
+
+    private fun needsSlowStart(core: AetherCore): Boolean =
+        AetherArgs.aloneOf(core.arguments) != null ||
+            AetherArgs.psiphonModeOf(core.arguments) != AetherPsiphon.OFF ||
+            AetherArgs.torModeOf(core.arguments) != AetherTor.OFF
+
     private val tunnels = Mutex()
 
     suspend fun measure(
@@ -41,13 +55,27 @@ object AetherDelayTester {
         if (!AetherEngine.isSupported(context)) return@withLock -1L
         val core = AetherCore.of(settings, aetherPort)
         if (core.invalidListener != null || core.unreachableListener != null) return@withLock -1L
+        // 1.0.7 (A-6): a hand-written command that shares one port
+        // between two listeners can never come up — refuse the test
+        // with -1 instead of a misleading timeout.
+        if (core.sharedPort != null) return@withLock -1L
         if (AetherArgs.invalidPort(core) != null) return@withLock -1L
         withContext(Dispatchers.IO) {
-            val deadline = System.currentTimeMillis() + TEST_BUDGET_MS
+            val budget = if (needsSlowStart(core)) SLOW_TEST_BUDGET_MS else TEST_BUDGET_MS
+            val deadline = System.currentTimeMillis() + budget
             AetherEngine.start(context, core) {}
+            // 1.0.7 (A-16): stop ONLY this test's session — a real
+            // connect that replaced it meanwhile must not lose its
+            // core to this test's finally.
+            val token = AetherEngine.currentSessionToken()
             try {
                 val remaining = (deadline - System.currentTimeMillis()).coerceAtLeast(1L)
                 if (!AetherEngine.awaitListening(remaining)) return@withContext -1L
+                // 1.0.7 (A-16): the session may have been replaced by
+                // a real connect while the test waited — whatever
+                // listens now is not this test's core, so measuring
+                // it would score the wrong profile.
+                if (AetherEngine.currentSessionToken() !== token) return@withContext -1L
                 val left = (deadline - System.currentTimeMillis()).toInt().coerceAtLeast(1000)
                 val t0 = System.currentTimeMillis()
                 val ok = try {
@@ -69,7 +97,7 @@ object AetherDelayTester {
                 }
                 if (!ok) -1L else System.currentTimeMillis() - t0
             } finally {
-                AetherEngine.stop()
+                AetherEngine.stopToken(token)
             }
         }
     }
