@@ -29,6 +29,8 @@ import androidx.compose.material3.TextButton
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.collectAsState
 import androidx.compose.runtime.getValue
+import androidx.compose.runtime.key
+import androidx.compose.runtime.mutableIntStateOf
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
 import androidx.compose.runtime.saveable.rememberSaveable
@@ -66,6 +68,10 @@ fun RoutingScreen(vm: LiteViewModel, onBack: () -> Unit) {
     val rules by vm.routingRules.collectAsState()
     var showAddRule by rememberSaveable { mutableStateOf(false) }
     var showRulesetImport by rememberSaveable { mutableStateOf(false) }
+    // 1.0.7 (U-12): every opening of the add-rule dialog gets a
+    // fresh session key — rememberSaveable inside it would otherwise
+    // restore the previous rule's fields.
+    var addRuleSession by remember { mutableIntStateOf(0) }
     var ruleToDelete by remember { mutableStateOf<RoutingRule?>(null) }
 
     Column(
@@ -116,7 +122,7 @@ fun RoutingScreen(vm: LiteViewModel, onBack: () -> Unit) {
                             modifier = Modifier
                                 .size(40.dp)
                                 .background(LiteColors.accent, CircleShape)
-                                .clickable(role = Role.Button, onClick = { showAddRule = true })
+                                .clickable(role = Role.Button, onClick = { addRuleSession++; showAddRule = true })
                                 .semantics { contentDescription = addRuleLabel },
                             contentAlignment = Alignment.Center
                         ) {
@@ -209,13 +215,17 @@ fun RoutingScreen(vm: LiteViewModel, onBack: () -> Unit) {
     }
 
     if (showAddRule) {
-        AddRuleDialog(
-            onDismiss = { showAddRule = false },
-            onAdd = { name, pattern, action ->
-                vm.addRoutingRule(name, pattern, action)
-                showAddRule = false
-            }
-        )
+        // 1.0.7 (U-12): the session key makes each opening start
+        // from empty fields, not from the previous rule.
+        key(addRuleSession) {
+            AddRuleDialog(
+                onDismiss = { showAddRule = false },
+                onAdd = { name, pattern, action ->
+                    vm.addRoutingRule(name, pattern, action)
+                    showAddRule = false
+                }
+            )
+        }
     }
     if (showRulesetImport) {
         // Format strings are resolved here (in composition) and
