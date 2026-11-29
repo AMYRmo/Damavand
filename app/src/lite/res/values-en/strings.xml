@@ -528,6 +528,20 @@
     <string name="subs_preset_ciphers">Cipher suites (cs)</string>
     <string name="subs_preset_ech">ECH config (ech)</string>
     <string name="subs_imported">Subscription "%1$s" added — %2$d servers</string>
+    <!-- 1.0.11 (ZedSecure, verbatim) -->
+    <string name="servers_imported">Imported %1$d server(s)</string>
+    <string name="subs_saved_unreachable">Subscription "%1$s" saved, but it couldn\'t be downloaded right now. Update it once you\'re connected.</string>
+    <string name="qr_too_large">This config is too large for a QR code. Use Share or Copy instead.</string>
+    <string name="action_share_qr">Share as QR</string>
+    <string name="subs_reorder">Drag to reorder</string>
+    <string name="settings_sub_interval">Update interval</string>
+    <string name="settings_sub_interval_hour">Every hour</string>
+    <string name="settings_sub_interval_hours">Every %1$s hours</string>
+    <string name="settings_sub_interval_day">Every day</string>
+    <string name="settings_sub_interval_days">Every %1$s days</string>
+    <string name="settings_sub_interval_week">Every week</string>
+    <string name="settings_sub_interval_provider_title">The shorter schedule wins</string>
+    <string name="settings_sub_interval_provider_body">If a provider sends its own update interval, the subscription uses whichever is shorter: the provider interval or yours. Updates still run while you are connected.</string>
 
     <!-- 3.1.0 — PattNG: routing -->
     <string name="routing_title">Routing</string>
