@@ -17,6 +17,14 @@ data class Profile(
     val core: String = "Xray",
     val lastPingMs: Long = -1,
     val lastTestedAt: Long = 0,
+    // 1.0.11 (ZedSecure, id linkage): which subscription this profile
+    // came from — the subscription's [Subscription.id], NOT its URL.
+    // A URL edit no longer has to rewrite every profile.
+    val subscriptionId: String = "",
+    // DEPRECATED (1.0.11): the pre-1.0.11 linkage key. Kept one
+    // release as the migration source — [ProfileRepository.loadProfiles]
+    // converts it once into [subscriptionId] and clears it. Nothing
+    // else reads it; do not set it on new profiles.
     val subscriptionUrl: String = "",
     // 1.0.1.18 (M2): true when the user renamed this profile in the
     // app — a refresh keeps the user's name instead of the panel's.
