@@ -442,7 +442,10 @@ fun PortalHomeScreen(
         autoLive?.selectedProfileId?.let { id -> profiles.firstOrNull { it.id == id } }
             ?: autoMembers.firstOrNull()
     } else {
-        profiles.firstOrNull { it.id == selectedId } ?: profiles.firstOrNull()
+        // 1.0.4 (C-3): no fallback to the first profile — a stale
+        // selection must show the empty card, not a server the user
+        // never picked.
+        profiles.firstOrNull { it.id == selectedId }
     }
 
     val state = connection.state
@@ -479,7 +482,14 @@ fun PortalHomeScreen(
                                 clock = clock,
                                 onTap = {
                                     haptics.performHapticFeedback(HapticFeedbackType.LongPress)
-                                    if (live) vm.disconnect() else onConnectRequest()
+                                    // 1.0.4 (U-2): while CONNECTING the
+                                    // door's label is "cancel" — the old
+                                    // code routed the tap to
+                                    // onConnectRequest, which the 30 s
+                                    // guard silently dropped, so "cancel"
+                                    // did nothing (and a tap after 30 s
+                                    // fired a second connect).
+                                    if (live || state == ConnState.CONNECTING) vm.disconnect() else onConnectRequest()
                                 },
                                 onLongPress = { burst++ },
                             )
