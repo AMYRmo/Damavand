@@ -508,6 +508,34 @@
     <string name="sub_rename_hint">Subscription name</string>
     <string name="sub_auto_update_label">Auto-update</string>
 
+    <!-- 1.0.9 — ZedSecure 3.2.0: subscription sheet (en copied verbatim from ZedSecure) -->
+    <string name="subs_add">Add subscription</string>
+    <string name="subs_add_and_fetch">Add and fetch</string>
+    <string name="subs_existing">Your subscriptions</string>
+    <string name="groups_add">New group</string>
+    <string name="groups_name">Group name</string>
+    <string name="subs_name">Name</string>
+    <string name="subs_url">URL</string>
+    <string name="subs_updated">Updated: %1$d servers</string>
+    <string name="subs_failed">Subscription update failed</string>
+    <string name="subs_user_agent">User-Agent (optional)</string>
+    <string name="subs_ua_preset">User-Agent</string>
+    <string name="subs_ua_damavand">Damavand (recommended)</string>
+    <string name="subs_ua_v2rayng">v2rayNG (recommended)</string>
+    <string name="subs_ua_singbox">sing-box</string>
+    <string name="subs_ua_custom">Custom</string>
+    <string name="subs_ua_hint">Many providers only send their JSON custom configs to the v2rayNG User-Agent, and send plain links to anything else.</string>
+    <string name="subs_edit">Edit subscription</string>
+    <string name="subs_preset_title">Change every server in this subscription</string>
+    <string name="subs_preset_hint">Applied each time the subscription updates. Leave a field empty to keep what the server sends.</string>
+    <string name="subs_preset_address">Clean IP for WS, gRPC and XHTTP servers</string>
+    <string name="subs_preset_fingerprint">TLS fingerprint (fp)</string>
+    <string name="subs_preset_alpn">ALPN (auto picks one by transport)</string>
+    <string name="subs_preset_finalmask">Fragment / finalmask JSON (fm)</string>
+    <string name="subs_preset_ciphers">Cipher suites (cs)</string>
+    <string name="subs_preset_ech">ECH config (ech)</string>
+    <string name="subs_imported">Subscription "%1$s" added — %2$d servers</string>
+
     <!-- 3.1.0 — PattNG: routing -->
     <string name="routing_title">Routing</string>
     <string name="routing_mode_global">Everything through the tunnel</string>
