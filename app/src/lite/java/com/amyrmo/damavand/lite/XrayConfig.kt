@@ -6,6 +6,8 @@ import com.amyrmo.damavand.lite.aether.AetherCore
 import com.amyrmo.damavand.lite.aether.AetherExit
 import com.amyrmo.damavand.lite.aether.AetherSettings
 import kotlinx.serialization.json.Json
+import kotlinx.serialization.json.JsonArray
+import kotlinx.serialization.json.JsonElement
 import kotlinx.serialization.json.JsonObject
 import kotlinx.serialization.json.JsonObjectBuilder
 import kotlinx.serialization.json.JsonPrimitive
@@ -150,6 +152,15 @@ object XrayConfig {
         val hyObfs: String = "",
         val hyMinPacketSize: String = "",
         val hyMaxPacketSize: String = "",
+        // 1.0.8 (slice 5, PattNG Hysteria2 bandwidth + port hopping):
+        // brutalUp/Down are Bandwidth strings ("100Mbps" — the fork
+        // parses number+unit, /8 to bytes/s, min 65536 B/s); hop
+        // ports are the `mport` value, the hop interval "30" or
+        // "5-60" (PattNG's portHopping / portHoppingInterval).
+        val hyBrutalUp: String = "",
+        val hyBrutalDown: String = "",
+        val hyHopPorts: String = "",
+        val hyHopInterval: String = "",
         // 1.0.6 (PattNG P76 MASQUE): WARP public key (the private key
         // is the link userinfo, i.e. Parsed.id), local address list,
         // remote DNS list, request headers JSON. host/path ride the
@@ -187,6 +198,178 @@ object XrayConfig {
         fun valueOf(p: Parsed): Int? = p.tcpUserTimeout.takeIf { it > 0 && applies(p) }
 
         fun parse(text: String?): Int? = text?.trim()?.toIntOrNull()?.takeIf { it > 0 }
+    }
+
+    /**
+     * 1.0.8 (slice 5, Hysteria2 bandwidth + port hopping) — the fork
+     * mapping, verified against CluvexStudio/Xray-core @ 7b4c3ceb1534:
+     *
+     * Bandwidth: `finalmask.quicParams.brutalUp/brutalDown` are
+     * Bandwidth strings (infra/conf/transport_method.go: `type
+     * Bandwidth string`, Bps()): a number + a unit in {"", b, bps,
+     * k, kb, kbps, m, mb, mbps, g, gb, gbps, t, tb, tbps}; the value
+     * is in BITS (multiplier is bytes, then /8), empty = unset, and
+     * a set value must be >= 65536 bytes/s or the fork rejects the
+     * whole config. A bare number ("100") parses as bytes -> 12 B/s
+     * -> rejected: the unit is mandatory in practice. PattNG sets
+     * congestion "brutal" when either side is set (its dialer
+     * defaults to brutal anyway).
+     *
+     * Port hopping: PattNG's `quicParams.udpHop` does NOT exist in
+     * this fork (QuicParamsConfig has no such field — Go's JSON
+     * decoder drops it silently), so the hop is translated to the
+     * fork's finalmask UDP mask `udphop`
+     * (infra/conf/transport_finalmask.go UDPHop + transport/internet/
+     * finalmask/udphop): settings {mode, interval{from,to},
+     * remoteIPs, remotePorts}. Mode "intervalRemote" is the classic
+     * Hysteria2 hop — the client re-dials a random port from the
+     * range every interval (conn.go: Remote picks a random remote
+     * port at dial + hop() every random [min,max] interval).
+     * remoteIPs is omitted: the profile's server address stands.
+     * remotePorts is a PortList string ("1000-2000,3000" —
+     * PortList.UnmarshalJSON splits on commas, each item an int or
+     * a "from-to" range). Interval follows PattNG's
+     * CoreOutboundBuilder normalization: a single int (min 5, else
+     * 30) or a "start-end" range (both clamped to >= 5, end >=
+     * start); default 30/30.
+     *
+     * Hop fields only work against a server that hops the same
+     * ports — on a normal Hysteria2 server the client starts
+     * dialing dead ports after the first hop and the connection
+     * dies. Leave them empty unless the server hops.
+     */
+    internal object Hy2Tuning {
+        /** Bytes/s for a Bandwidth string, or 0 when blank/invalid. */
+        fun bandwidthBps(value: String): Long {
+            val s = value.trim().lowercase()
+            if (s.isEmpty()) return 0
+            var idx = s.length
+            for (i in s.indices) {
+                val c = s[i]
+                if ((c < '0' || c > '9') && c != '.') { idx = i; break }
+            }
+            val num = s.substring(0, idx).toDoubleOrNull() ?: return 0
+            val mul = when (s.substring(idx).trim()) {
+                "", "b", "bps" -> 1L
+                "k", "kb", "kbps" -> 1024L
+                "m", "mb", "mbps" -> 1024L * 1024L
+                "g", "gb", "gbps" -> 1024L * 1024L * 1024L
+                "t", "tb", "tbps" -> 1024L * 1024L * 1024L * 1024L
+                else -> return 0
+            }
+            return (num * mul / 8).toLong()
+        }
+
+        /**
+         * Whole-Mbps int for the `upmbps`/`downmbps` link params
+         * (the hysteria2 URI standard, decimal Mbps). 0 when blank,
+         * invalid, or below 1 Mbps — sub-Mbps values normalize to 1
+         * on save so the link round-trips exactly.
+         */
+        fun toMbpsInt(value: String): Int {
+            val s = value.trim().lowercase()
+            if (s.isEmpty()) return 0
+            var idx = s.length
+            for (i in s.indices) {
+                val c = s[i]
+                if ((c < '0' || c > '9') && c != '.') { idx = i; break }
+            }
+            val num = s.substring(0, idx).toDoubleOrNull() ?: return 0
+            val factor = when (s.substring(idx).trim()) {
+                "", "b", "bps" -> 1e-6
+                "k", "kb", "kbps" -> 1e-3
+                "m", "mb", "mbps" -> 1.0
+                "g", "gb", "gbps" -> 1000.0
+                "t", "tb", "tbps" -> 1e6
+                else -> return 0
+            }
+            val mbps = num * factor
+            if (mbps <= 0) return 0
+            return kotlin.math.round(mbps).toInt().coerceAtLeast(1)
+        }
+
+        /** True when the ports string is a valid PortList shape. */
+        fun validHopPorts(ports: String): Boolean {
+            val items = ports.split(",").map { it.trim() }
+            if (items.isEmpty()) return false
+            return items.all { item ->
+                if (item.isEmpty()) return@all false
+                val parts = item.split("-")
+                when (parts.size) {
+                    1 -> parts[0].toIntOrNull()?.let { it in 1..65535 } == true
+                    2 -> {
+                        val from = parts[0].toIntOrNull()
+                        val to = parts[1].toIntOrNull()
+                        from != null && to != null && from in 1..65535 && to in 1..65535 && from <= to
+                    }
+                    else -> false
+                }
+            }
+        }
+
+        /**
+         * (from, to) hop interval in seconds, PattNG's rule; null
+         * when the profile has no hop ports at all.
+         */
+        fun hopInterval(p: Parsed): Pair<Int, Int>? {
+            if (p.hyHopPorts.isBlank()) return null
+            val raw = p.hyHopInterval.trim()
+            if (raw.isEmpty()) return 30 to 30
+            val single = raw.toIntOrNull()
+            if (single != null) {
+                val v = if (single < 5) 30 else single
+                return v to v
+            }
+            val parts = raw.split("-")
+            if (parts.size == 2) {
+                val start = parts[0].trim().toIntOrNull()
+                val end = parts[1].trim().toIntOrNull()
+                if (start != null && end != null) {
+                    val from = maxOf(5, start)
+                    return from to maxOf(from, end)
+                }
+            }
+            return 30 to 30
+        }
+
+        /** The quicParams object for a profile, or null when unset. */
+        fun quicParams(p: Parsed): JsonObject? {
+            val up = bandwidthBps(p.hyBrutalUp)
+            val down = bandwidthBps(p.hyBrutalDown)
+            if (p.hyBrutalUp.isNotBlank() && up < 65536) {
+                AppLog.w("XrayConfig", "Hy2 brutalUp invalid or below 65536 B/s, dropping: ${p.hyBrutalUp}")
+            }
+            if (p.hyBrutalDown.isNotBlank() && down < 65536) {
+                AppLog.w("XrayConfig", "Hy2 brutalDown invalid or below 65536 B/s, dropping: ${p.hyBrutalDown}")
+            }
+            val goodUp = if (up >= 65536) p.hyBrutalUp.trim() else ""
+            val goodDown = if (down >= 65536) p.hyBrutalDown.trim() else ""
+            if (goodUp.isEmpty() && goodDown.isEmpty()) return null
+            return buildJsonObject {
+                if (goodUp.isNotEmpty()) put("brutalUp", goodUp)
+                if (goodDown.isNotEmpty()) put("brutalDown", goodDown)
+                put("congestion", "brutal")
+            }
+        }
+
+        /** The udphop mask settings for a profile, or null. */
+        fun hopSettings(p: Parsed): JsonObject? {
+            val ports = p.hyHopPorts.trim()
+            if (ports.isEmpty()) return null
+            if (!validHopPorts(ports)) {
+                AppLog.w("XrayConfig", "Hy2 hop ports invalid, dropping: $ports")
+                return null
+            }
+            val (from, to) = hopInterval(p) ?: return null
+            return buildJsonObject {
+                put("mode", "intervalRemote")
+                putJsonObject("interval") {
+                    put("from", from)
+                    put("to", to)
+                }
+                put("remotePorts", ports)
+            }
+        }
     }
 
     /** 1.0.6 (PattNG P76, MasqueFmt): MASQUE defaults. */
@@ -235,6 +418,61 @@ object XrayConfig {
     internal fun isGeckoHy(p: Parsed): Boolean =
         p.hyObfs.equals("gecko", ignoreCase = true) ||
             p.hyMinPacketSize.isNotBlank() || p.hyMaxPacketSize.isNotBlank()
+
+    /**
+     * 1.0.8 (slice 5): the Hysteria2 finalmask, merged. The
+     * profile's verbatim finalMask JSON (if parseable) supplies
+     * every part it defines; the generated salamander mask, the
+     * udphop mask and the quicParams from the Hysteria2 fields are
+     * added only for the parts it does not already define
+     * (verbatim wins — the 1.0.5 rule). Any other custom keys
+     * (e.g. tcp masks) pass through untouched. Null when there is
+     * nothing to emit at all, so the key is omitted like before.
+     */
+    internal fun buildHy2FinalMask(p: Parsed): JsonObject? {
+        val custom = p.finalMaskJson.takeIf { it.isNotBlank() }?.let { raw ->
+            runCatching { Json.parseToJsonElement(raw) }.getOrNull() as? JsonObject
+        }
+        val customUdp = custom?.get("udp") as? JsonArray
+        fun hasMask(type: String): Boolean =
+            customUdp?.any { (it as? JsonObject)?.get("type")?.let { t -> (t as? JsonPrimitive)?.content == type } == true } == true
+        val udpMasks = mutableListOf<JsonElement>()
+        customUdp?.let { udpMasks.addAll(it) }
+        if (!hasMask("salamander") && p.obfsPassword.isNotEmpty()) {
+            udpMasks.add(buildJsonObject {
+                put("type", "salamander")
+                putJsonObject("settings") {
+                    put("password", p.obfsPassword)
+                    // 1.0.6 (PattNG P76, gecko): gecko is NOT a
+                    // separate mask type — the same salamander mask
+                    // with a packetSize range "<min>-<max>"
+                    // (defaults 512 / 1200, like Hysteria2Fmt).
+                    if (isGeckoHy(p)) {
+                        val min = p.hyMinPacketSize.toIntOrNull() ?: 512
+                        val max = p.hyMaxPacketSize.toIntOrNull() ?: 1200
+                        put("packetSize", "$min-$max")
+                    }
+                }
+            })
+        }
+        if (!hasMask("udphop")) {
+            Hy2Tuning.hopSettings(p)?.let { hop ->
+                udpMasks.add(buildJsonObject {
+                    put("type", "udphop")
+                    put("settings", hop)
+                })
+            }
+        }
+        val quicParams = if (custom?.containsKey("quicParams") == true) custom["quicParams"] else Hy2Tuning.quicParams(p)
+        if (custom == null && udpMasks.isEmpty() && quicParams == null) return null
+        return buildJsonObject {
+            custom?.entries?.forEach { (k, v) ->
+                if (k != "udp" && k != "quicParams") put(k, v)
+            }
+            if (udpMasks.isNotEmpty()) putJsonArray("udp") { udpMasks.forEach { add(it) } }
+            if (quicParams != null) put("quicParams", quicParams)
+        }
+    }
 
     fun parse(link: String): Parsed? {
         return try {
@@ -512,6 +750,20 @@ object XrayConfig {
                 hyObfs = q["obfs"]?.takeIf { !it.equals("none", ignoreCase = true) } ?: "",
                 hyMinPacketSize = q["minPacketSize"] ?: "",
                 hyMaxPacketSize = q["maxPacketSize"] ?: "",
+                // 1.0.8 (slice 5): port hopping rides `mport` (PattNG
+                // Hysteria2Fmt); the hop interval rides `hopinterval`
+                // (PattNG profile field, no link param there).
+                // Bandwidth has NO link param in PattNG's fmt (it
+                // comes from the subscription JSON / the editor) —
+                // Damavand carries it as integer-Mbps `upmbps` /
+                // `downmbps`, the hysteria2 URI standard and PattNG's
+                // V2rayNShareItem ints; the editor keeps the full
+                // string ("100Mbps", "1.5Gbps") and the link builder
+                // normalizes it to whole Mbps.
+                hyBrutalUp = q["upmbps"]?.toIntOrNull()?.takeIf { it > 0 }?.let { "${it}Mbps" } ?: "",
+                hyBrutalDown = q["downmbps"]?.toIntOrNull()?.takeIf { it > 0 }?.let { "${it}Mbps" } ?: "",
+                hyHopPorts = q["mport"] ?: "",
+                hyHopInterval = q["hopinterval"] ?: "",
                 // 1.0.6 (PattNG P76 MasqueFmt): the WARP private key
                 // is the userinfo (Parsed.id); publickey / address /
                 // dns / headers ride as query params.
@@ -1158,38 +1410,12 @@ object XrayConfig {
                         put("version", 2)
                         put("auth", p.id)
                     }
-                    // 1.0.5 (PattNG finalMask): the profile's own
-                    // finalMask JSON replaces the salamander mask —
-                    // same rule as streamSettings(). An unparseable
-                    // value falls back to the salamander mask.
-                    val customMask = p.finalMaskJson.takeIf { it.isNotBlank() }?.let { raw ->
-                        runCatching { Json.parseToJsonElement(raw) }.getOrNull() as? JsonObject
-                    }
-                    if (customMask != null) {
-                        put("finalmask", customMask)
-                    } else if (p.obfsPassword.isNotEmpty()) {
-                        putJsonObject("finalmask") {
-                            putJsonArray("udp") {
-                                add(buildJsonObject {
-                                    put("type", "salamander")
-                                    putJsonObject("settings") {
-                                        put("password", p.obfsPassword)
-                                        // 1.0.6 (PattNG P76, gecko):
-                                        // gecko is NOT a separate mask
-                                        // type — the same salamander mask
-                                        // with a packetSize range
-                                        // "<min>-<max>" (defaults 512 /
-                                        // 1200, like Hysteria2Fmt).
-                                        if (isGeckoHy(p)) {
-                                            val min = p.hyMinPacketSize.toIntOrNull() ?: 512
-                                            val max = p.hyMaxPacketSize.toIntOrNull() ?: 1200
-                                            put("packetSize", "$min-$max")
-                                        }
-                                    }
-                                })
-                            }
-                        }
-                    }
+                    // 1.0.8 (slice 5): the finalmask is a MERGE —
+                    // the profile's verbatim JSON supplies the parts
+                    // it defines; the generated salamander mask, the
+                    // udphop mask and the quicParams from the new
+                    // Hysteria2 fields fill the rest (verbatim wins).
+                    buildHy2FinalMask(p)?.let { put("finalmask", it) }
                     if (sockopt != null) put("sockopt", sockopt)
                 }
             }
