@@ -244,7 +244,7 @@ object RootProxyManager {
             appendLine("ip rule add fwmark $MARK table $TABLE priority $PRIORITY")
             // mark the device's own packets into the tun (Root mode only)
             if (captureDeviceTraffic) {
-                append(buildMangleMarking("iptables", appUid, perAppEnabled, bypassApps, selectedUids))
+                append(buildMangleMarking("iptables", appUid, perAppEnabled, bypassApps, selectedUids, lanShare))
                 // DNS DNAT: rewrite DNS queries destined for LAN/private resolvers to a
                 // public IP so the core's routing engine can resolve them via the configured
                 // remote DNS (dns-out) instead of falling through to a geoip:private → direct
@@ -261,7 +261,7 @@ object RootProxyManager {
                 // they fall back to v4-through-proxy, matching what a v4-only VpnService does.
                 val blackhole = buildV6Blackhole(appUid, perAppEnabled, bypassApps, selectedUids)
                 // route the device's v6 into the tun, same as v4
-                val marking = if (ipv6) buildMangleMarking("ip6tables", appUid, perAppEnabled, bypassApps, selectedUids) else null
+                val marking = if (ipv6) buildMangleMarking("ip6tables", appUid, perAppEnabled, bypassApps, selectedUids, lanShare) else null
                 // Must stay last: its exit status is the script's.
                 append(deviceIpv6Part(marking, blackhole))
             }
@@ -341,6 +341,7 @@ object RootProxyManager {
         perAppEnabled: Boolean,
         bypassApps: Boolean,
         selectedUids: List<String>,
+        lanShare: Boolean = false,
     ): String {
         val allowMode = perAppEnabled && !bypassApps
         val bypassSelected = perAppEnabled && bypassApps && selectedUids.isNotEmpty()
@@ -355,6 +356,17 @@ object RootProxyManager {
             // bypass mode: selected apps go fully direct (incl their DNS)
             if (bypassSelected) {
                 selectedUids.forEach { appendLine("$cmd -t mangle -A $CHAIN -m owner --uid-owner $it -j RETURN") }
+            }
+            // 1.0.6 (PattNG P76, 5f7031fa): the hotspot/tethering DNS
+            // daemon (uid 1052) resolves the hotspot's own clients.
+            // When LAN sharing is OFF its queries must stay direct
+            // and bypass the tunnel — otherwise the hotspot's DNS
+            // (and FakeDNS) breaks. With sharing ON it must go
+            // through the proxy like every tethered client, so the
+            // exemption is skipped. Placed BEFORE the DNS MARK
+            // lines below, or it would be marked anyway.
+            if (!lanShare) {
+                appendLine("$cmd -t mangle -A $CHAIN -m owner --uid-owner ${RootConfig.ROOT_DNS_TETHER_UID} -j RETURN")
             }
             // Route DNS through the core for ALL modes, with no uid filter. On Android the
             // DNS query is sent by netd (a shared system uid) on behalf of the app, not under
@@ -408,9 +420,16 @@ object RootProxyManager {
         return buildString {
             appendLine("$cmd -t nat -N $dnsChain 2>/dev/null || true")
             appendLine("$cmd -t nat -F $dnsChain")
+            // 1.0.6 (PattNG P76, 1828b827, mark gate): only DNAT
+            // queries that the mangle chain already marked for the
+            // tunnel. Without the gate, a bypassed app's DNS to a
+            // LAN resolver would be rewritten to the public DNS
+            // while still going direct — the wrong resolver for a
+            // query that was meant to stay local. (nat OUTPUT runs
+            // after mangle OUTPUT, so the mark is visible here.)
             lanCidrs.forEach {
-                appendLine("$cmd -t nat -A $dnsChain -d $it -p udp --dport 53 -j DNAT --to $dns")
-                appendLine("$cmd -t nat -A $dnsChain -d $it -p tcp --dport 53 -j DNAT --to $dns")
+                appendLine("$cmd -t nat -A $dnsChain -m mark --mark $MARK -d $it -p udp --dport 53 -j DNAT --to $dns")
+                appendLine("$cmd -t nat -A $dnsChain -m mark --mark $MARK -d $it -p tcp --dport 53 -j DNAT --to $dns")
             }
             appendLine("$cmd -t nat -D OUTPUT -j $dnsChain 2>/dev/null || true")
             appendLine("$cmd -t nat -A OUTPUT -j $dnsChain")
