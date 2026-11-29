@@ -35,7 +35,20 @@ internal object RootProcessRunner {
                 }
             }
         } finally {
-            if (code == -1) process.destroy()
+            // The timeout was hit: kill it, and confirm it died.
+            // 1.0.7 (A-12): the old code only destroyed it — a process
+            // that ignores SIGTERM stayed alive as a zombie, holding
+            // the listener and the iptables rules the root proxy was
+            // meant to clean up.
+            if (code == -1 && process.isAlive) {
+                process.destroy()
+                if (!process.waitFor(2, TimeUnit.SECONDS)) {
+                    process.destroyForcibly()
+                    if (!process.waitFor(2, TimeUnit.SECONDS)) {
+                        android.util.Log.w("RootProcessRunner", "process survived SIGKILL (pid ${process.pid()})")
+                    }
+                }
+            }
             process.inputStream.close()
             process.outputStream.close()
             process.errorStream.close()
