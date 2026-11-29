@@ -11,6 +11,7 @@ import kotlinx.serialization.json.Json
 import java.io.File
 import java.io.FileOutputStream
 import java.security.MessageDigest
+import java.util.concurrent.atomic.AtomicBoolean
 
 /**
  * Geo data (geoip.dat + geosite.dat).
@@ -81,8 +82,12 @@ class GeoDownloader(private val context: Context) {
                 else -> return false
             }
             geoDir.mkdirs()
-            val bytes = context.contentResolver.openInputStream(uri)?.use { it.readBytes() }
-                ?: return false
+            // 1.0.7 (C-20): a user-picked geo file is capped at 64 MB
+            // (geoip.dat ~8 MB, geosite.dat ~15 MB) — never readBytes()
+            // an unbounded file into memory.
+            val bytes = context.contentResolver.openInputStream(uri)?.use {
+                HttpFetch.readBytesCapped(it, 64 * 1024 * 1024)
+            } ?: return false
             // Validate BEFORE replacing the good file (issue #96): a
             // wrong file used to overwrite the working geo data and
             // break every geo-routed connect until re-downloaded.
@@ -235,6 +240,51 @@ class GeoDownloader(private val context: Context) {
      * time, so a later bundle is newer and an earlier one is not. A
      * no-op when the copy is already current.
      */
+    private val psiphonRefreshRunning = AtomicBoolean(false)
+
+    /**
+     * The bundled Psiphon list never changes until the app is updated
+     * (1.0.7, A-10): the server list in a user who never updates
+     * goes stale — its servers die one by one. When the list on disk
+     * is older than a week, refresh it in the background: the
+     * official URL, signature-checked by
+     * [PsiphonServerList.unpack], swapped in atomically. Best
+     * effort — it never blocks a connect, and any failure quietly
+     * keeps the old list.
+     */
+    private fun maybeRefreshPsiphonList(copy: File) {
+        val now = System.currentTimeMillis()
+        if (now - copy.lastModified() < 7 * 24 * 60 * 60 * 1000L) return
+        if (!psiphonRefreshRunning.compareAndSet(false, true)) return
+        Thread({
+            try {
+                val conn = HttpFetch.openConnection(
+                    context, com.amyrmo.damavand.lite.aether.PsiphonServerList.PSIPHON_SERVERS_URL,
+                    15_000, 60_000, "DamavandLite/2.0.2",
+                )
+                try {
+                    val bytes = HttpFetch.readBytesCapped(conn.inputStream, 64L * 1024 * 1024) ?: return
+                    // Throws unless the download is a valid, signed list.
+                    val text = com.amyrmo.damavand.lite.aether.PsiphonServerList.unpack(
+                        bytes, com.amyrmo.damavand.lite.aether.PsiphonServerList.SIGNING_KEY,
+                    )
+                    val tmp = File(context.cacheDir, "psiphon_servers.dat.refresh")
+                    tmp.writeText(text)
+                    swapIn(tmp, copy)
+                    // The bundled copy is older than this one; don't let
+                    // bundledListGoesOver overwrite the fresh list next run.
+                    copy.setLastModified(now)
+                    AppLog.i(TAG, "GeoDownloader: refreshed the Psiphon server list")
+                } finally {
+                    conn.disconnect()
+                }
+            } catch (_: Exception) {
+            } finally {
+                psiphonRefreshRunning.set(false)
+            }
+        }, "psiphon-refresh").apply { isDaemon = true }.start()
+    }
+
     fun ensurePsiphonList(): Boolean {
         return try {
             val copy = File(geoDir, com.amyrmo.damavand.lite.aether.PsiphonServerList.SERVERS_DAT)
@@ -246,6 +296,9 @@ class GeoDownloader(private val context: Context) {
             }
             val publishedAt = com.amyrmo.damavand.lite.aether.PsiphonServerList.publishedAt(stamp)
             if (!com.amyrmo.damavand.lite.aether.PsiphonServerList.bundledListGoesOver(copy, publishedAt, keptByUser = false)) {
+                // 1.0.7 (A-10): a bundled list that is already current
+                // still goes stale with age — refresh it in the background.
+                if (copy.isFile) maybeRefreshPsiphonList(copy)
                 return copy.isFile
             }
             geoDir.mkdirs()
@@ -470,23 +523,28 @@ class GeoDownloader(private val context: Context) {
         // on or off, even when one path is broken.
         val conn = HttpFetch.openConnection(context, url, 20_000, 120_000, "DamavandLite/2.0.2")
             ?: throw java.io.IOException("connection failed")
-        val total = conn.contentLengthLong
-        val digest = MessageDigest.getInstance("SHA-256")
-        FileOutputStream(out).use { fos ->
-            conn.inputStream.use { input ->
-                val buf = ByteArray(32 * 1024)
-                var read: Int
-                var done = 0L
-                while (input.read(buf).also { read = it } != -1) {
-                    if (cancelRequested) throw InterruptedException("cancelled")
-                    fos.write(buf, 0, read)
-                    digest.update(buf, 0, read)
-                    done += read
-                    if (total > 0) onProgress(((done * 100) / total).toInt().coerceIn(0, 100))
+        try {
+            val total = conn.contentLengthLong
+            val digest = MessageDigest.getInstance("SHA-256")
+            FileOutputStream(out).use { fos ->
+                conn.inputStream.use { input ->
+                    val buf = ByteArray(32 * 1024)
+                    var read: Int
+                    var done = 0L
+                    while (input.read(buf).also { read = it } != -1) {
+                        if (cancelRequested) throw InterruptedException("cancelled")
+                        fos.write(buf, 0, read)
+                        digest.update(buf, 0, read)
+                        done += read
+                        if (total > 0) onProgress(((done * 100) / total).toInt().coerceIn(0, 100))
+                    }
                 }
             }
+        } finally {
+            // 1.0.7 (C-23): disconnect even when the download throws
+            // mid-stream — the old code leaked the socket until GC.
+            conn.disconnect()
         }
-        conn.disconnect()
         // Verify the checksum. Every built-in source pins one (issue
         // #95); when a checksum was expected but could not be fetched,
         // the download fails instead of installing unverified bytes.
@@ -511,11 +569,17 @@ class GeoDownloader(private val context: Context) {
         return try {
             val conn = HttpFetch.openConnection(context, shaUrl, 10_000, 10_000, "DamavandLite/2.0.2")
                 ?: return null
-            val text = conn.inputStream.bufferedReader().readText()
-            conn.disconnect()
-            // Format: "<sha256>  <filename>" (first token).
-            text.trim().split(Regex("\\s+")).firstOrNull()
-                ?.takeIf { it.length == 64 && it.all { c -> c.isDigit() || c in 'a'..'f' } }
+            try {
+                // 1.0.7 (C-20/C-23): a .sha256sum file is < 100 bytes;
+                // cap the read and always disconnect, even on failure.
+                val text = conn.inputStream.use { HttpFetch.readTextCapped(it, 64 * 1024) }
+                    ?: return null
+                // Format: "<sha256>  <filename>" (first token).
+                text.trim().split(Regex("\\s+")).firstOrNull()
+                    ?.takeIf { it.length == 64 && it.all { c -> c.isDigit() || c in 'a'..'f' } }
+            } finally {
+                conn.disconnect()
+            }
         } catch (_: Exception) {
             null
         }
