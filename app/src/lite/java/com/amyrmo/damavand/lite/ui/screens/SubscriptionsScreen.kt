@@ -1,7 +1,10 @@
 package com.amyrmo.damavand.lite.ui.screens
 
+import android.content.ClipData
+import android.content.ClipboardManager
 import android.content.Intent
 import android.net.Uri
+import androidx.compose.foundation.Image
 import androidx.compose.foundation.background
 import androidx.compose.foundation.border
 import androidx.compose.foundation.clickable
@@ -20,12 +23,14 @@ import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.layout.size
 import androidx.compose.foundation.layout.width
 import androidx.compose.foundation.lazy.LazyColumn
-import androidx.compose.foundation.lazy.itemsIndexed
+import androidx.compose.foundation.lazy.items
+import androidx.compose.foundation.lazy.rememberLazyListState
 import androidx.compose.foundation.shape.CircleShape
 import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.foundation.text.KeyboardOptions
 import androidx.compose.material3.AlertDialog
 import androidx.compose.material3.CircularProgressIndicator
+import androidx.compose.material3.Icon
 import androidx.compose.material3.OutlinedTextField
 import androidx.compose.material3.OutlinedTextFieldDefaults
 import androidx.compose.material3.Switch
@@ -44,6 +49,7 @@ import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.clip
 import androidx.compose.ui.graphics.Color
+import androidx.compose.ui.graphics.asImageBitmap
 import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.res.stringResource
 import androidx.compose.ui.text.TextStyle
@@ -55,17 +61,21 @@ import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
 import com.amyrmo.damavand.lite.AppNotificationManager
+import com.amyrmo.damavand.lite.QrShare
 import com.amyrmo.damavand.lite.R
 import com.amyrmo.damavand.lite.Subscription
 import com.amyrmo.damavand.lite.SubscriptionPreset
 import com.amyrmo.damavand.lite.ui.LiteViewModel
-import com.amyrmo.damavand.lite.ui.components.ChevronDownVector
-import com.amyrmo.damavand.lite.ui.components.ChevronUpVector
 import com.amyrmo.damavand.lite.ui.components.CircleIconButton
+import com.amyrmo.damavand.lite.ui.components.DragHandleVector
 import com.amyrmo.damavand.lite.ui.components.EditVector
+import com.amyrmo.damavand.lite.ui.components.QrVector
 import com.amyrmo.damavand.lite.ui.components.RefreshVector
 import com.amyrmo.damavand.lite.ui.components.ShareVector
 import com.amyrmo.damavand.lite.ui.components.TrashVector
+import sh.calvin.reorderable.ReorderableCollectionItemScope
+import sh.calvin.reorderable.ReorderableItem
+import sh.calvin.reorderable.rememberReorderableLazyListState
 import com.amyrmo.damavand.lite.ui.subscriptionUsageMath
 import com.amyrmo.damavand.lite.ui.subscriptionUsageTexts
 import com.amyrmo.damavand.lite.ui.theme.LiteColors
@@ -77,13 +87,13 @@ import java.util.Locale
 
 /**
  * Subscriptions manager (rewritten 1.0.9 from ZedSecure 3.2.0
- * `SubscriptionsSheet`, as a Damavand full screen): an add form
- * (name / URL / User-Agent picker), a group form, and the list —
- * each row with reorder chevrons, an auto-update Switch, refresh /
- * share / edit / delete, and the usage block (bar, usage + expiry,
- * Support / Website chips). The look stays Damavand's (surface
- * cards, Damavand Red accent, Vazirmatn); only the logic and the
- * content come from ZedSecure.
+ * `SubscriptionsSheet`, as a Damavand full screen; 1.0.11: drag
+ * reorder + QR share, same source): an add form (name / URL), a
+ * group form, and the list — each row with a drag handle, an
+ * auto-update Switch, refresh / QR / share / edit / delete, and the
+ * usage block (bar, usage + expiry, Support / Website chips). The
+ * look stays Damavand's (surface cards, Damavand Red accent,
+ * Vazirmatn); only the logic and the content come from ZedSecure.
  */
 @Composable
 fun SubscriptionsScreen(vm: LiteViewModel, onBack: () -> Unit) {
@@ -94,6 +104,19 @@ fun SubscriptionsScreen(vm: LiteViewModel, onBack: () -> Unit) {
     val subErrors by vm.subErrors.collectAsState()
     var editSub by remember { mutableStateOf<Subscription?>(null) }
     var deleteSub by remember { mutableStateOf<Subscription?>(null) }
+    var qrSub by remember { mutableStateOf<Subscription?>(null) }
+
+    // 1.0.11 (ZedSecure SubscriptionsSheet): the drag-reorder state —
+    // `order` mirrors the subscription list locally while a row is
+    // being dragged; the repo move lands on drag stop.
+    val listState = rememberLazyListState()
+    var order by remember { mutableStateOf(subscriptions) }
+    LaunchedEffect(subscriptions) { order = subscriptions }
+    val reorderState = rememberReorderableLazyListState(listState) { from, to ->
+        val f = order.indexOfFirst { it.id == from.key }
+        val t = order.indexOfFirst { it.id == to.key }
+        if (f >= 0 && t >= 0) order = order.toMutableList().apply { add(t, removeAt(f)) }
+    }
 
     var addName by rememberSaveable { mutableStateOf("") }
     var addUrl by rememberSaveable { mutableStateOf("") }
@@ -107,13 +130,25 @@ fun SubscriptionsScreen(vm: LiteViewModel, onBack: () -> Unit) {
                 addedUrl = null
                 vm.resetSubImport()
                 val sub = subscriptions.firstOrNull { it.url == url }
-                val count = profiles.count { it.subscriptionUrl == url }
+                val count = sub?.let { s -> profiles.count { it.subscriptionId == s.id } } ?: 0
                 AppNotificationManager.show(
                     context.getString(
                         R.string.subs_imported,
                         sub?.let { it.title.ifBlank { it.displayName } }.orEmpty(),
                         count
                     )
+                )
+                addName = ""
+                addUrl = ""
+            }
+            // 1.0.11 (§8): the sub was saved first and the fetch
+            // failed on the network — the empty sub stays in the
+            // list, so the form clears like a success, with the
+            // unreachable toast instead of the imported one.
+            is LiteViewModel.SubImportState.SavedUnreachable -> {
+                vm.resetSubImport()
+                AppNotificationManager.show(
+                    context.getString(R.string.subs_saved_unreachable, st.name)
                 )
                 addName = ""
                 addUrl = ""
@@ -140,6 +175,7 @@ fun SubscriptionsScreen(vm: LiteViewModel, onBack: () -> Unit) {
     }
 
     LazyColumn(
+        state = listState,
         modifier = Modifier
             .fillMaxSize()
             .padding(horizontal = 20.dp)
@@ -246,34 +282,36 @@ fun SubscriptionsScreen(vm: LiteViewModel, onBack: () -> Unit) {
                 )
             }
         } else {
-            itemsIndexed(subscriptions, key = { _, sub -> sub.id.ifBlank { sub.url } }) { index, sub ->
-                val count = sub.serverCount.takeIf { it > 0 }
-                    ?: profiles.count { it.subscriptionUrl == sub.url }
-                SubscriptionRow(
-                    sub = sub,
-                    profileCount = count,
-                    canMoveUp = index > 0,
-                    canMoveDown = index < subscriptions.lastIndex,
-                    updating = sub.id in updatingSubs,
-                    errorRes = subErrors[sub.id]?.let { err ->
-                        if (err.arg != null) context.getString(err.resId, err.arg)
-                        else context.getString(err.resId)
-                    },
-                    onMoveUp = {
-                        if (index > 0) vm.moveSubscription(sub.id, subscriptions[index - 1].id)
-                    },
-                    onMoveDown = {
-                        if (index < subscriptions.lastIndex) {
-                            vm.moveSubscription(sub.id, subscriptions[index + 1].id)
-                        }
-                    },
-                    onAutoUpdate = { vm.setSubscriptionAutoUpdate(sub.id, it) },
-                    onRefresh = { vm.updateSubscription(sub.id) },
-                    onShare = { shareText(sub.url) },
-                    onEdit = { editSub = sub },
-                    onDelete = { deleteSub = sub }
-                )
-                Spacer(Modifier.height(12.dp))
+            items(order, key = { it.id }) { sub ->
+                ReorderableItem(reorderState, key = sub.id) { dragging ->
+                    val count = sub.serverCount.takeIf { it > 0 }
+                        ?: profiles.count { it.subscriptionId == sub.id }
+                    SubscriptionRow(
+                        sub = sub,
+                        profileCount = count,
+                        dragging = dragging,
+                        updating = sub.id in updatingSubs,
+                        errorRes = subErrors[sub.id]?.let { err ->
+                            if (err.arg != null) context.getString(err.resId, err.arg)
+                            else context.getString(err.resId)
+                        },
+                        onDragStopped = {
+                            val target = subscriptions.getOrNull(
+                                order.indexOfFirst { it.id == sub.id }
+                            )
+                            if (target != null && target.id != sub.id) {
+                                vm.moveSubscription(sub.id, target.id)
+                            }
+                        },
+                        onAutoUpdate = { vm.setSubscriptionAutoUpdate(sub.id, it) },
+                        onRefresh = { vm.updateSubscription(sub.id) },
+                        onQr = { qrSub = sub },
+                        onShare = { shareText(sub.url) },
+                        onEdit = { editSub = sub },
+                        onDelete = { deleteSub = sub }
+                    )
+                    Spacer(Modifier.height(12.dp))
+                }
             }
         }
         item { Spacer(Modifier.height(24.dp)) }
@@ -288,6 +326,17 @@ fun SubscriptionsScreen(vm: LiteViewModel, onBack: () -> Unit) {
                 vm.editSubscription(editing.id, name, url, preset)
                 editSub = null
             }
+        )
+    }
+
+    // 1.0.11 (§5, ZedSecure QrDialog): the subscription URL as a QR
+    // code, with the raw URL below and Copy / Share.
+    val qrTarget = qrSub
+    if (qrTarget != null) {
+        SubscriptionQrDialog(
+            sub = qrTarget,
+            onShare = { shareText(qrTarget.url) },
+            onDismiss = { qrSub = null }
         )
     }
 
@@ -420,54 +469,47 @@ private fun AddFetchButton(enabled: Boolean, adding: Boolean, onClick: () -> Uni
 }
 
 @Composable
-private fun SubscriptionRow(
+// 1.0.11 (§6): the row is a member of ReorderableCollectionItemScope
+// so the drag handle can call the scope's `draggableHandle` — the
+// member extension is only in scope inside a ReorderableItem lambda
+// (a plain top-level import of it does not exist in 3.1.0).
+private fun ReorderableCollectionItemScope.SubscriptionRow(
     sub: Subscription,
     profileCount: Int,
-    canMoveUp: Boolean,
-    canMoveDown: Boolean,
+    dragging: Boolean,
     updating: Boolean,
     errorRes: String?,
-    onMoveUp: () -> Unit,
-    onMoveDown: () -> Unit,
+    onDragStopped: () -> Unit,
     onAutoUpdate: (Boolean) -> Unit,
     onRefresh: () -> Unit,
+    onQr: () -> Unit,
     onShare: () -> Unit,
     onEdit: () -> Unit,
     onDelete: () -> Unit,
 ) {
-    val context = LocalContext.current
     Column(
         modifier = Modifier
             .fillMaxWidth()
-            .background(LiteColors.surface, RoundedCornerShape(20.dp))
+            .background(
+                if (dragging) LiteColors.surface2 else LiteColors.surface,
+                RoundedCornerShape(20.dp)
+            )
             .border(1.dp, LiteColors.hairline, RoundedCornerShape(20.dp))
             .padding(horizontal = 14.dp, vertical = 12.dp)
     ) {
         Row(verticalAlignment = Alignment.CenterVertically) {
-            // Reorder chevrons (1.0.9): Damavand has no reorderable
-            // dependency, so rows move with up/down buttons instead
-            // of a drag handle (ZedSecure uses sh.calvin.reorderable).
-            Column(horizontalAlignment = Alignment.CenterHorizontally) {
-                CircleIconButton(
-                    buttonSize = 28.dp,
-                    glyphSize = 14.dp,
-                    filled = false,
-                    onClick = onMoveUp,
-                    glyphColor = if (canMoveUp) LiteColors.text else LiteColors.textMuted,
-                    icon = ChevronUpVector,
-                    contentDescription = null
-                )
-                CircleIconButton(
-                    buttonSize = 28.dp,
-                    glyphSize = 14.dp,
-                    filled = false,
-                    onClick = onMoveDown,
-                    glyphColor = if (canMoveDown) LiteColors.text else LiteColors.textMuted,
-                    icon = ChevronDownVector,
-                    contentDescription = null
-                )
-            }
-            Spacer(Modifier.width(6.dp))
+            // Drag handle (1.0.11, ZedSecure `ic_drag_handle`): the
+            // row moves while this is held; the repo move lands on
+            // drag stop (see the call site).
+            Icon(
+                imageVector = DragHandleVector,
+                contentDescription = stringResource(R.string.subs_reorder),
+                tint = LiteColors.textSecondary,
+                modifier = Modifier
+                    .padding(end = 8.dp)
+                    .size(20.dp)
+                    .draggableHandle(onDragStopped = onDragStopped)
+            )
             Column(modifier = Modifier.weight(1f)) {
                 Text(
                     text = sub.title.ifBlank { sub.displayName },
@@ -554,6 +596,15 @@ private fun SubscriptionRow(
                     buttonSize = 36.dp,
                     glyphSize = 16.dp,
                     filled = false,
+                    onClick = onQr,
+                    glyphColor = LiteColors.text,
+                    icon = QrVector,
+                    contentDescription = stringResource(R.string.action_share_qr)
+                )
+                CircleIconButton(
+                    buttonSize = 36.dp,
+                    glyphSize = 16.dp,
+                    filled = false,
                     onClick = onShare,
                     glyphColor = LiteColors.text,
                     icon = ShareVector,
@@ -581,6 +632,103 @@ private fun SubscriptionRow(
         }
         SubscriptionUsageBlock(sub = sub)
     }
+}
+
+/**
+ * The subscription URL as a QR code (1.0.11, ZedSecure `QrDialog`),
+ * drawn from the same [QrShare.bitmap] the profile share dialog
+ * uses — no new dependency. A URL too long to encode shows
+ * `qr_too_large` instead, with Copy / Share still available.
+ */
+@Composable
+private fun SubscriptionQrDialog(
+    sub: Subscription,
+    onShare: () -> Unit,
+    onDismiss: () -> Unit
+) {
+    val context = LocalContext.current
+    val qr = remember(sub.url) { QrShare.bitmap(sub.url, 512) }
+    AlertDialog(
+        onDismissRequest = onDismiss,
+        title = {
+            Text(
+                text = sub.title.ifBlank { sub.displayName },
+                fontSize = 16.sp,
+                fontWeight = FontWeight.Bold,
+                color = LiteColors.text,
+                fontFamily = Vazirmatn
+            )
+        },
+        text = {
+            Column(horizontalAlignment = Alignment.CenterHorizontally) {
+                if (qr != null) {
+                    Image(
+                        bitmap = qr.asImageBitmap(),
+                        contentDescription = null,
+                        modifier = Modifier
+                            .size(220.dp)
+                            .background(Color.White, RoundedCornerShape(12.dp))
+                            .padding(8.dp)
+                    )
+                    Spacer(Modifier.height(12.dp))
+                } else {
+                    Text(
+                        text = stringResource(R.string.qr_too_large),
+                        fontSize = 14.sp,
+                        color = LiteColors.textSecondary,
+                        fontFamily = Vazirmatn,
+                        textAlign = TextAlign.Center
+                    )
+                    Spacer(Modifier.height(12.dp))
+                }
+                Text(
+                    text = sub.url,
+                    fontSize = 12.sp,
+                    color = LiteColors.textSecondary,
+                    fontFamily = Vazirmatn,
+                    maxLines = 4,
+                    overflow = TextOverflow.Ellipsis,
+                    style = TextStyle(textDirection = TextDirection.Ltr),
+                    textAlign = TextAlign.Center
+                )
+            }
+        },
+        confirmButton = {
+            TextButton(
+                onClick = {
+                    val clip = context.getSystemService(Context.CLIPBOARD_SERVICE) as? ClipboardManager
+                    clip?.setPrimaryClip(ClipData.newPlainText("damavand-lite", sub.url))
+                    AppNotificationManager.show(context.getString(R.string.server_share_copy))
+                    onDismiss()
+                }
+            ) {
+                Text(
+                    text = stringResource(R.string.server_share_copy),
+                    fontSize = 14.sp,
+                    fontWeight = FontWeight.Bold,
+                    color = LiteColors.text,
+                    fontFamily = Vazirmatn
+                )
+            }
+        },
+        dismissButton = {
+            TextButton(
+                onClick = {
+                    onShare()
+                    onDismiss()
+                }
+            ) {
+                Text(
+                    text = stringResource(R.string.server_share_send),
+                    fontSize = 14.sp,
+                    color = LiteColors.textSecondary,
+                    fontFamily = Vazirmatn
+                )
+            }
+        },
+        containerColor = LiteColors.surface,
+        shape = RoundedCornerShape(20.dp)
+    )
 }
 
 /**
