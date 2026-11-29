@@ -42,6 +42,7 @@ import com.amyrmo.damavand.lite.ProfileRepository
 import com.amyrmo.damavand.lite.R
 import com.amyrmo.damavand.lite.RoutingRule
 import com.amyrmo.damavand.lite.RoutingStore
+import com.amyrmo.damavand.lite.RulesetImporter
 import com.amyrmo.damavand.lite.SettingsStore
 import com.amyrmo.damavand.lite.Subscription
 import com.amyrmo.damavand.lite.XrayConfig
@@ -58,6 +59,7 @@ import kotlinx.coroutines.flow.MutableStateFlow
 import kotlinx.coroutines.flow.SharingStarted
 import kotlinx.coroutines.flow.StateFlow
 import kotlinx.coroutines.flow.asStateFlow
+import kotlinx.coroutines.flow.first
 import kotlinx.coroutines.flow.stateIn
 import kotlinx.coroutines.flow.update
 import kotlinx.coroutines.launch
@@ -490,6 +492,12 @@ class LiteViewModel(app: Application) : AndroidViewModel(app) {
 
     // ---- geo ----
     val geoState = geo.state
+
+    // 1.0.6 (PattNG P76, 0a55a90f): which asset file is downloading
+    // from its URL right now (geoip / geosite / psiphon), or null.
+    // The Settings row for that asset shows a spinner while set.
+    private val _downloadingAsset = MutableStateFlow<String?>(null)
+    val downloadingAsset: StateFlow<String?> = _downloadingAsset.asStateFlow()
 
     // ---- chart (60 s download history, bytes/sec, sampled 1 Hz while the
     // Stats tab is visible and connected; gaps are not back-filled). ----
@@ -1356,6 +1364,23 @@ class LiteViewModel(app: Application) : AndroidViewModel(app) {
         }
     }
 
+    /**
+     * Replace a chain's members (1.0.6, PattNG P76 chain detail
+     * editor). Fewer than two members left deletes the chain
+     * instead — a one-member chain is just the profile itself
+     * (same rule as pruneChains).
+     */
+    fun updateChainMembers(id: String, memberIds: List<String>) {
+        if (memberIds.size < 2) {
+            deleteChain(id)
+            return
+        }
+        viewModelScope.launch(Dispatchers.IO) {
+            repo.updateChain(id, memberIds)
+            withContext(Dispatchers.Main) { refreshChains() }
+        }
+    }
+
     // ---- subscriptions ----
 
     fun addSubscription(url: String) {
@@ -1891,6 +1916,37 @@ class LiteViewModel(app: Application) : AndroidViewModel(app) {
         }
     }
 
+    /**
+     * Import a routing ruleset from a URL (1.0.6, PattNG P76,
+     * 43c8b43e): fetch the JSON array, convert each item to
+     * ordinary routing rules, merge without duplicating. The fetch
+     * goes direct first and falls back to the local HTTP proxy
+     * (socksPort+1) while the VPN is up. The result reaches the
+     * caller on the main thread: Imported(added, profileTargets),
+     * Failed, or Empty (fetched fine, nothing usable in it).
+     */
+    fun importRulesetFromUrl(url: String, onDone: (RulesetImporter.ImportResult) -> Unit) {
+        val trimmed = url.trim()
+        if (trimmed.isEmpty()) {
+            onDone(RulesetImporter.ImportResult.Failed)
+            return
+        }
+        viewModelScope.launch(Dispatchers.IO) {
+            val connected = _connection.value.state == ConnState.CONNECTED
+            val proxyOn = settings.httpProxy.first()
+            val proxyPort = settings.socksPortNow() + 1
+            val profileNames = _profiles.value.map { it.name }.toSet()
+            val result = RulesetImporter.fetchAndImport(
+                context, routingStore, trimmed, profileNames,
+                connected, proxyOn, proxyPort,
+            )
+            withContext(Dispatchers.Main) {
+                refreshRouting()
+                onDone(result)
+            }
+        }
+    }
+
     // ---- per-app proxy (3.1.0, PattNG) ----
 
     fun setPerAppMode(mode: String) {
@@ -2236,9 +2292,16 @@ class LiteViewModel(app: Application) : AndroidViewModel(app) {
             onDone(false)
             return
         }
+        // 1.0.6 (PattNG P76, 0a55a90f): the row shows a spinner while
+        // its asset downloads — before this the only feedback was the
+        // toast/notification when it finished.
+        _downloadingAsset.value = kind
         viewModelScope.launch(Dispatchers.IO) {
             val ok = geo.downloadFromUrl(url, kind)
-            withContext(Dispatchers.Main) { onDone(ok) }
+            withContext(Dispatchers.Main) {
+                _downloadingAsset.value = null
+                onDone(ok)
+            }
         }
     }
 
