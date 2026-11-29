@@ -79,6 +79,9 @@ fun SettingsScreen(
     onNavigate: (SubScreen) -> Unit,
     onExportBackup: () -> Unit,
     onImportBackup: () -> Unit,
+    // 1.0.5 (PattNG WebDAV): upload to / download from the WebDAV server.
+    onBackupToWebDav: () -> Unit,
+    onRestoreFromWebDav: () -> Unit,
     onImportGeo: (String) -> Unit
 ) {
     val context = LocalContext.current
@@ -92,6 +95,11 @@ fun SettingsScreen(
     val assetGeoipUrl by vm.assetGeoipUrl.collectAsState(initial = "")
     val assetGeositeUrl by vm.assetGeositeUrl.collectAsState(initial = "")
     val assetPsiphonUrl by vm.assetPsiphonUrl.collectAsState(initial = "")
+    // 1.0.5 (PattNG WebDAV): the backup server config.
+    val webdavUrl by vm.webdavUrl.collectAsState(initial = "")
+    val webdavUser by vm.webdavUser.collectAsState(initial = "")
+    val webdavPass by vm.webdavPass.collectAsState(initial = "")
+    val webdavPath by vm.webdavPath.collectAsState(initial = "backups")
     val updateCheck by vm.updateCheck.collectAsState()
     // 3.1.0 (PattNG): connection settings.
     val testUrl by vm.testUrl.collectAsState(initial = "https://www.google.com/generate_204")
@@ -649,6 +657,48 @@ fun SettingsScreen(
                 descRes = R.string.settings_backup_import_desc,
                 onClick = onImportBackup
             )
+            GroupDivider()
+            // 1.0.5 (PattNG WebDAV): the same bundle, up to / down
+            // from the configured server (no file picker).
+            NavRow(
+                titleRes = R.string.settings_backup_webdav_export,
+                descRes = R.string.settings_backup_webdav_export_desc,
+                onClick = onBackupToWebDav
+            )
+            GroupDivider()
+            NavRow(
+                titleRes = R.string.settings_backup_webdav_import,
+                descRes = R.string.settings_backup_webdav_import_desc,
+                onClick = onRestoreFromWebDav
+            )
+        }
+        Spacer(Modifier.height(24.dp))
+
+        // ---- 6b. «WebDAV» (1.0.5, PattNG) ----
+        SettingsGroup(labelRes = R.string.settings_group_webdav) {
+            TextEditRow(
+                titleRes = R.string.webdav_url_title,
+                desc = webdavUrl.ifEmpty { "—" },
+                onClick = { editField = "webdav_url" }
+            )
+            GroupDivider()
+            TextEditRow(
+                titleRes = R.string.webdav_user_title,
+                desc = webdavUser.ifEmpty { "—" },
+                onClick = { editField = "webdav_user" }
+            )
+            GroupDivider()
+            TextEditRow(
+                titleRes = R.string.webdav_pass_title,
+                desc = if (webdavPass.isEmpty()) "—" else "••••••••",
+                onClick = { editField = "webdav_pass" }
+            )
+            GroupDivider()
+            TextEditRow(
+                titleRes = R.string.webdav_path_title,
+                desc = webdavPath.ifEmpty { "backups" },
+                onClick = { editField = "webdav_path" }
+            )
         }
         Spacer(Modifier.height(24.dp))
 
@@ -1010,6 +1060,23 @@ fun SettingsScreen(
             "auto_probe_url" -> Quadruple(
                 R.string.auto_probe_url_title, R.string.auto_probe_url_desc, autoProbeUrl,
                 { v: String -> vm.setAutoProbeUrl(v) }
+            )
+            // 1.0.5 (PattNG WebDAV).
+            "webdav_url" -> Quadruple(
+                R.string.webdav_url_title, R.string.webdav_url_desc, webdavUrl,
+                { v: String -> vm.setWebdavUrl(v) }
+            )
+            "webdav_user" -> Quadruple(
+                R.string.webdav_user_title, R.string.webdav_user_desc, webdavUser,
+                { v: String -> vm.setWebdavUser(v) }
+            )
+            "webdav_pass" -> Quadruple(
+                R.string.webdav_pass_title, R.string.webdav_pass_desc, webdavPass,
+                { v: String -> vm.setWebdavPass(v) }
+            )
+            "webdav_path" -> Quadruple(
+                R.string.webdav_path_title, R.string.webdav_path_desc, webdavPath,
+                { v: String -> vm.setWebdavPath(v) }
             )
             else -> Quadruple(
                 R.string.test_url_title, R.string.test_url_desc, testUrl,
