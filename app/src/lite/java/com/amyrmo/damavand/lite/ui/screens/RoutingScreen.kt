@@ -122,11 +122,15 @@ fun RoutingScreen(vm: LiteViewModel, onBack: () -> Unit) {
                     }
                     Spacer(Modifier.height(12.dp))
                     // Preset rulesets (3.2.0, PattNG): one tap imports
-                    // the bypass-Iran or block-ads rules.
+                    // the bypass-Iran, bypass-Russia or block-ads rules.
                     Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
                         PresetChip(
                             labelRes = R.string.routing_preset_bypass_ir,
                             onClick = { vm.importRoutingPreset("bypass_ir") }
+                        )
+                        PresetChip(
+                            labelRes = R.string.routing_preset_bypass_ru,
+                            onClick = { vm.importRoutingPreset("bypass_ru") }
                         )
                         PresetChip(
                             labelRes = R.string.routing_preset_block_ads,
