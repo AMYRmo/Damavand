@@ -46,7 +46,24 @@ class ProfileRepository(private val context: Context) {
          * wrote the SAME "<file>.tmp" at once (torn JSON -> load() == []
          * -> the next save wipes every profile).
          */
-        private val FILE_LOCK = Any()
+        internal val FILE_LOCK = Any()
+    }
+
+    /**
+     * 1.0.4 (C-4): a file that exists but does not parse is CORRUPT,
+     * not missing — preserve its bytes under a .corrupt-<time> name
+     * instead of silently returning the default. Without this the
+     * next read-modify-write save overwrote every profile with the
+     * default, and the data was gone for good.
+     */
+    private fun preserveCorrupt(file: File) {
+        runCatching {
+            val bad = File(
+                file.parent,
+                file.name + ".corrupt-" + System.currentTimeMillis(),
+            )
+            file.renameTo(bad)
+        }
     }
 
     /** Write [text] to [file] atomically via temp + rename. */
@@ -85,6 +102,8 @@ class ProfileRepository(private val context: Context) {
             if (!profilesFile.exists()) return emptyList()
             json.decodeFromString<List<Profile>>(profilesFile.readText())
         } catch (_: Exception) {
+            // 1.0.4 (C-4): corrupt, not missing — keep the bytes.
+            preserveCorrupt(profilesFile)
             emptyList()
         }
     }
@@ -99,7 +118,11 @@ class ProfileRepository(private val context: Context) {
     fun selectedProfile(selectedId: String?): Profile? {
         val profiles = loadProfiles()
         if (profiles.isEmpty()) return null
-        return profiles.firstOrNull { it.id == selectedId } ?: profiles.firstOrNull()
+        // 1.0.4 (C-3): a missing id used to silently return the FIRST
+        // profile, so the app connected to a server the user never
+        // picked (e.g. after that profile was deleted). No profile is
+        // better than the wrong one — callers must handle null.
+        return profiles.firstOrNull { it.id == selectedId }
     }
 
     fun updateProfile(updated: Profile) {
@@ -156,8 +179,14 @@ class ProfileRepository(private val context: Context) {
         synchronized(fileLock) {
             val profiles = loadProfiles()
             val profile = profiles.firstOrNull { it.id == id } ?: return
-            saveProfiles(profiles.filter { it.id != id })
-            markDeleted(profile.link)
+            val remaining = profiles.filter { it.id != id }
+            saveProfiles(remaining)
+            // 1.0.4 (C-5): a duplicate shares the original's link — only
+            // block the link when NO profile with it is left, or
+            // deleting the copy deletes the original on the next refresh.
+            if (remaining.none { it.link == profile.link }) {
+                markDeleted(profile.link)
+            }
             pruneChains(id)
         }
     }
@@ -234,6 +263,9 @@ class ProfileRepository(private val context: Context) {
             if (!deletedLinksFile.exists()) emptySet()
             else json.decodeFromString<Set<String>>(deletedLinksFile.readText())
         } catch (_: Exception) {
+            // 1.0.4 (C-4): a corrupt blocklist used to read as empty, so
+            // the next refresh resurrected every profile the user deleted.
+            preserveCorrupt(deletedLinksFile)
             emptySet()
         }
     }
@@ -276,6 +308,8 @@ class ProfileRepository(private val context: Context) {
             if (!chainsFile.exists()) emptyList()
             else json.decodeFromString<List<Chain>>(chainsFile.readText())
         } catch (_: Exception) {
+            // 1.0.4 (C-4): see loadProfiles — preserve the corrupt bytes.
+            preserveCorrupt(chainsFile)
             emptyList()
         }
     }
@@ -366,6 +400,8 @@ class ProfileRepository(private val context: Context) {
                 json.decodeFromString<List<String>>(text).map { Subscription(url = it) }
             }
         } catch (_: Exception) {
+            // 1.0.4 (C-4): see loadProfiles — preserve the corrupt bytes.
+            preserveCorrupt(subscriptionsFile)
             emptyList()
         }
     }
