@@ -708,7 +708,7 @@ class LiteVpnService : VpnService() {
                     )
                     broadcastStatus()
                     broadcastLog(lastDetail)
-                    if (realTest(listOf(candidate), testUrl)) {
+                    if (realTest(listOf(candidate), testUrl, gen)) {
                         winner = listOf(candidate)
                         break
                     }
@@ -719,7 +719,7 @@ class LiteVpnService : VpnService() {
                     lastDetail = getString(R.string.fastest_retry)
                     broadcastStatus()
                     broadcastLog(lastDetail)
-                    if (realTest(listOf(candidates[0]), testUrl)) {
+                    if (realTest(listOf(candidates[0]), testUrl, gen)) {
                         winner = listOf(candidates[0])
                     }
                 }
