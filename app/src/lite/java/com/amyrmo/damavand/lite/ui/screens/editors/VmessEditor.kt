@@ -1,0 +1,86 @@
+package com.amyrmo.damavand.lite.ui.screens.editors
+
+import androidx.compose.runtime.Composable
+import com.amyrmo.damavand.lite.R
+
+/**
+ * VMess editor (1.0.5, PattNG's ServerVmessActivity): UUID, the
+ * transport section (security, network incl. KCP, SNI/path/host,
+ * KCP fields when the network is kcp, VMess security), the
+ * stream-security section, and the finalMask section.
+ */
+@Composable
+internal fun VmessEditor(ctx: EditorCtx) {
+    val f = ctx.f
+    val setF = ctx.setF
+    ManualField(
+        labelRes = R.string.manual_uuid,
+        value = f("uuid"),
+        onValueChange = { setF("uuid", it) }
+    )
+    ManualSection(
+        titleRes = R.string.manual_section_transport,
+        expanded = ctx.showTransport,
+        onExpandedChange = ctx.onShowTransport,
+    ) {
+        ManualChipRow(
+            labelRes = R.string.manual_security,
+            options = listOf("none", "tls", "reality"),
+            selected = f("security").ifEmpty { "tls" },
+            onSelect = { setF("security", it) }
+        )
+        ManualChipRow(
+            labelRes = R.string.manual_network,
+            options = listOf("tcp", "ws", "grpc", "xhttp", "kcp"),
+            selected = f("net").ifEmpty { "tcp" },
+            onSelect = { setF("net", it) }
+        )
+        ManualField(
+            labelRes = R.string.manual_sni,
+            value = f("sni"),
+            onValueChange = { setF("sni", it) }
+        )
+        ManualField(
+            labelRes = R.string.manual_path,
+            value = f("path"),
+            onValueChange = { setF("path", it) }
+        )
+        ManualField(
+            labelRes = R.string.manual_host,
+            value = f("host"),
+            onValueChange = { setF("host", it) }
+        )
+        if (f("net") == "kcp") {
+            KcpFields(ctx)
+        } else if (f("net") == "tcp") {
+            ManualChipRow(
+                labelRes = R.string.manual_kcp_header,
+                options = listOf("none", "http"),
+                selected = f("headerType").ifEmpty { "none" },
+                onSelect = { setF("headerType", it) }
+            )
+        }
+        // 1.0.5 (PattNG VMess): the security/method ("scy") — the
+        // parser and the outbound hardcoded "auto" before.
+        ManualCycleRow(
+            labelRes = R.string.manual_vmess_security,
+            options = listOf("auto", "aes-128-gcm", "chacha20-poly1305", "none"),
+            selected = f("vmessSecurity").ifEmpty { "auto" },
+            onSelect = { setF("vmessSecurity", it) }
+        )
+    }
+    if (f("security").ifEmpty { "tls" } != "none") {
+        ManualSection(
+            titleRes = R.string.manual_section_security,
+            expanded = ctx.showSecurity,
+            onExpandedChange = ctx.onShowSecurity,
+        ) {
+            TlsFields(
+                security = f("security").ifEmpty { "tls" },
+                f = f,
+                setF = setF
+            )
+        }
+    }
+    FinalMaskFields(ctx)
+}
