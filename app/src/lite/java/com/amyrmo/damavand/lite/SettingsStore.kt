@@ -37,6 +37,10 @@ class SettingsStore(private val context: Context) {
         // global subscription update interval, hours; a subscription's
         // own interval (from its header) never exceeds this one.
         val KEY_SUB_UPDATE_INTERVAL = intPreferencesKey("sub_update_interval")
+        // 1.0.11 (§7c): set by the background worker when a refresh
+        // added servers — the next app-alive moment runs the deferred
+        // post-update auto-actions (test/sort/remove) and clears it.
+        val KEY_SUB_ACTIONS_PENDING = booleanPreferencesKey("sub_refresh_actions_pending")
         val KEY_SELECTED_PROFILE_ID = stringPreferencesKey("selected_profile_id")
         val KEY_LAST_WINNER_LINK = stringPreferencesKey("last_winner_link")
         // 3.1.0 (PattNG): connection settings.
@@ -134,6 +138,8 @@ class SettingsStore(private val context: Context) {
     val subAutoUpdate: Flow<Boolean> = context.liteDataStore.data.map { it[KEY_SUB_AUTO_UPDATE] ?: true }
     val subUpdateIntervalHours: Flow<Int> =
         context.liteDataStore.data.map { (it[KEY_SUB_UPDATE_INTERVAL] ?: 12).coerceIn(1, 168) }
+    val subActionsPending: Flow<Boolean> =
+        context.liteDataStore.data.map { it[KEY_SUB_ACTIONS_PENDING] ?: false }
     val selectedProfileId: Flow<String?> = context.liteDataStore.data.map { it[KEY_SELECTED_PROFILE_ID] }
     val lastWinnerLink: Flow<String?> = context.liteDataStore.data.map { it[KEY_LAST_WINNER_LINK] }
     // 3.1.0.
@@ -256,6 +262,8 @@ class SettingsStore(private val context: Context) {
     suspend fun setSubAutoUpdate(v: Boolean) = context.liteDataStore.edit { it[KEY_SUB_AUTO_UPDATE] = v }
     suspend fun setSubUpdateIntervalHours(v: Int) =
         context.liteDataStore.edit { it[KEY_SUB_UPDATE_INTERVAL] = v.coerceIn(1, 168) }
+    suspend fun setSubActionsPending(v: Boolean) =
+        context.liteDataStore.edit { it[KEY_SUB_ACTIONS_PENDING] = v }
     suspend fun setSelectedProfileId(v: String?) {
         context.liteDataStore.edit {
             if (v == null) it.remove(KEY_SELECTED_PROFILE_ID) else it[KEY_SELECTED_PROFILE_ID] = v
@@ -388,6 +396,7 @@ class SettingsStore(private val context: Context) {
     suspend fun batterySaverNow(): Boolean = batterySaver.first()
     suspend fun subAutoUpdateNow(): Boolean = subAutoUpdate.first()
     suspend fun subUpdateIntervalHoursNow(): Int = subUpdateIntervalHours.first()
+    suspend fun subActionsPendingNow(): Boolean = subActionsPending.first()
     suspend fun selectedProfileIdNow(): String? = selectedProfileId.first()
     suspend fun testUrlNow(): String = testUrl.first()
     suspend fun dnsServersNow(): String = dnsServers.first()
