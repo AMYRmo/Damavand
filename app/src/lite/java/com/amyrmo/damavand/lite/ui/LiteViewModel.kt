@@ -132,7 +132,10 @@ class LiteViewModel(app: Application) : AndroidViewModel(app) {
             if (_selectedId.value?.startsWith("chain:") == true) return null
             if (AutoSelectIds.isAuto(_selectedId.value)) return null
             return _profiles.value.firstOrNull { it.id == _selectedId.value }
-                ?: _profiles.value.firstOrNull()
+            // 1.0.4 (C-3): the old fallback returned the FIRST profile
+            // when the id was not found, so the home card showed — and
+            // a connect used — a server the user never picked. No
+            // selection is better than the wrong one.
         }
 
     /** The selected Auto entry ("auto:all" / "auto:sub:<url>" / "auto:manual"), if any. */
@@ -444,7 +447,7 @@ class LiteViewModel(app: Application) : AndroidViewModel(app) {
         viewModelScope.launch(Dispatchers.IO) {
             try {
                 val url = java.net.URL(
-                    "https://api.github.com/repos/AMYRmo/DamavandLite/releases?per_page=20"
+                    "https://api.github.com/repos/AMYRmo/Damavand/releases?per_page=20"
                 )
                 val conn = url.openConnection() as java.net.HttpURLConnection
                 conn.connectTimeout = 10_000
@@ -464,7 +467,7 @@ class LiteViewModel(app: Application) : AndroidViewModel(app) {
                     _updateCheck.value = UpdateCheckState.Result(
                         updateAvailable = available,
                         tag = tag,
-                        url = "https://github.com/AMYRmo/DamavandLite/releases/tag/$tag"
+                        url = "https://github.com/AMYRmo/Damavand/releases/tag/$tag"
                     )
                 }
             } catch (e: Exception) {
@@ -786,7 +789,13 @@ class LiteViewModel(app: Application) : AndroidViewModel(app) {
                 detail = strings.getString(R.string.fastest_sweep, 0, list.size),
             )
         }
-        viewModelScope.launch(Dispatchers.IO) {
+        // 1.0.4 (U-5): the sweep job is kept in testJob now, so the
+        // "cancel test" pill actually cancels it — the old code never
+        // stored the job, and a cancelled/failed sweep left _isTesting
+        // true forever. The try/finally below resets the state on every
+        // exit path, like testAll does.
+        testJob = viewModelScope.launch(Dispatchers.IO) {
+            try {
             val concurrency = try {
                 settings.realPingConcurrencyNow()
             } catch (_: Exception) {
@@ -835,6 +844,20 @@ class LiteViewModel(app: Application) : AndroidViewModel(app) {
                     return@withContext
                 }
                 startService(emptyList(), ranked.take(5).map { it.link })
+            }
+            } finally {
+                // 1.0.4 (U-5): the testing state always resets — even
+                // when the sweep is cancelled or fails — and the
+                // results measured so far are kept, like testAll does.
+                // The Main switch is NonCancellable so the reset itself
+                // is not skipped by the cancel.
+                if (results.isNotEmpty()) repo.updatePings(results)
+                withContext(NonCancellable + Dispatchers.Main) {
+                    refreshProfiles()
+                    _testingIds.value = emptySet()
+                    _isTesting.value = false
+                    testJob = null
+                }
             }
         }
     }
@@ -901,6 +924,15 @@ class LiteViewModel(app: Application) : AndroidViewModel(app) {
     }
 
     fun disconnect() {
+        // 1.0.4 (U-4): reset the state optimistically — the old code
+        // waited for the service broadcast, so a dead service left the
+        // UI showing a frozen CONNECTED forever. The service still
+        // broadcasts its own state afterwards, which wins if it differs.
+        sessionStartMs = 0L
+        _bestSessionPing.value = -1
+        _connection.update {
+            it.copy(state = ConnState.DISCONNECTED, detail = "", elapsedSeconds = 0)
+        }
         val intent = Intent(context, LiteVpnService::class.java).apply {
             action = LiteVpnService.ACTION_STOP
         }
@@ -2095,7 +2127,11 @@ class LiteViewModel(app: Application) : AndroidViewModel(app) {
     fun importGeoFile(uri: android.net.Uri, kind: String, onDone: (Boolean) -> Unit) {
         viewModelScope.launch(Dispatchers.IO) {
             val ok = geo.importFile(uri, kind)
-            onDone(ok)
+            // 1.0.4 (U-1): onDone shows a Toast in MainActivity — it
+            // MUST run on Main. The old code called it on IO, so every
+            // geo import crashed with "Can't create handler inside
+            // thread that has not called Looper.prepare()".
+            withContext(Dispatchers.Main) { onDone(ok) }
         }
     }
 
