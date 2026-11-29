@@ -110,7 +110,29 @@ object RootProxyManager {
     }
 
     private fun teardown(context: Context) {
+        // 1.0.4 (A-13): validate the pidfiles BEFORE the root script
+        // kills by their contents — a stale pidfile from a crashed
+        // session could point at a reused PID, and the script would
+        // kill an unrelated process as root. An invalid entry is
+        // emptied, so the script's `kill $(cat ...)` has nothing to kill.
+        validatePidFile(context, "tun2socks.pid", RootConfig.TUN2SOCKS_BIN)
+        validatePidFile(context, "oomguard.pid", "oom_score_adj")
         RootShell.runScript(context, "teardown_rules.sh", buildTeardown(context))
+    }
+
+    /**
+     * True when the pidfile holds a numeric PID whose /proc/<pid>/cmdline
+     * still contains [marker] — i.e. the PID is still the process we
+     * started, not a reused one. Anything else empties the pidfile.
+     */
+    private fun validatePidFile(context: Context, name: String, marker: String) {
+        val file = File(File(context.filesDir, RootConfig.RUNTIME_DIR), name)
+        val pid = runCatching { file.readText().trim() }.getOrNull() ?: return
+        val ok = pid.isNotEmpty() && pid.all { it.isDigit() } &&
+            runCatching {
+                File("/proc/$pid/cmdline").readBytes().toString(Charsets.UTF_8).contains(marker)
+            }.getOrDefault(false)
+        if (!ok) runCatching { file.writeText("") }
     }
 
     // --------------------------------------------------------------- TUN2SOCKS
@@ -193,7 +215,13 @@ object RootProxyManager {
             // Protect the core (this app process) from the Android low-memory killer.
             // system_server keeps recomputing oom_score_adj for app processes, so a single
             // write would be reverted — re-pin it from a small root loop instead.
-            appendLine("nohup sh -c 'while true; do echo ${RootConfig.OOM_SCORE} > /proc/$corePid/oom_score_adj 2>/dev/null; sleep 5; done' >/dev/null 2>&1 &")
+            // 1.0.4 (A-14): the old loop ran FOREVER — after a force-stop
+            // with no teardown it kept waking every 5 s, and once the
+            // app's PID was reused it wrote -1000 (LMK-immune) onto an
+            // unrelated process. Now it exits when the session's pidfile
+            // is gone, when the app PID is dead, or when that PID is no
+            // longer the app (its cmdline is the package name).
+            appendLine("nohup sh -c 'while [ -f '$pidFile' ] && [ -d /proc/$corePid ]; do IFS= read -r first < /proc/$corePid/cmdline 2>/dev/null; [ \"\$first\" = \"com.amyrmo.damavand\" ] || exit; echo ${RootConfig.OOM_SCORE} > /proc/$corePid/oom_score_adj 2>/dev/null; sleep 5; done' >/dev/null 2>&1 &")
             appendLine("echo \$! > '$oomGuardPid'")
             // tun device node
             appendLine("if [ ! -e /dev/net/tun ]; then mkdir -p /dev/net; mknod /dev/net/tun c 10 200; chmod 666 /dev/net/tun; fi")
