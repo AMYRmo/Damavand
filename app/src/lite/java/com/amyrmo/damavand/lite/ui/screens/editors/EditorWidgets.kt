@@ -1,0 +1,484 @@
+package com.amyrmo.damavand.lite.ui.screens.editors
+
+import androidx.compose.foundation.background
+import androidx.compose.foundation.border
+import androidx.compose.foundation.clickable
+import androidx.compose.foundation.shape.RoundedCornerShape
+import androidx.compose.foundation.layout.Arrangement
+import androidx.compose.foundation.layout.Box
+import androidx.compose.foundation.layout.Column
+import androidx.compose.foundation.layout.ColumnScope
+import androidx.compose.foundation.layout.Row
+import androidx.compose.foundation.layout.Spacer
+import androidx.compose.foundation.layout.fillMaxWidth
+import androidx.compose.foundation.layout.height
+import androidx.compose.foundation.layout.padding
+import androidx.compose.material3.OutlinedTextField
+import androidx.compose.material3.OutlinedTextFieldDefaults
+import androidx.compose.material3.Switch
+import androidx.compose.material3.SwitchDefaults
+import androidx.compose.material3.Text
+import androidx.compose.runtime.Composable
+import androidx.compose.ui.Alignment
+import androidx.compose.ui.Modifier
+import androidx.compose.ui.draw.clip
+import androidx.compose.ui.graphics.graphicsLayer
+import androidx.compose.ui.res.stringResource
+import androidx.compose.ui.text.TextStyle
+import androidx.compose.ui.text.style.TextDirection
+import androidx.compose.ui.unit.dp
+import androidx.compose.ui.unit.sp
+import com.amyrmo.damavand.lite.R
+import com.amyrmo.damavand.lite.ui.components.ChevronDownIcon
+import com.amyrmo.damavand.lite.ui.theme.LiteColors
+import com.amyrmo.damavand.lite.ui.theme.Vazirmatn
+
+/**
+ * Shared widgets for the per-protocol editors (1.0.5, PattNG):
+ * the manual editor used to be one 1000-line dialog with the
+ * per-protocol branches inline; PattNG has one editor screen per
+ * protocol (ui/server/*), so the branches moved here — one file
+ * per protocol — sharing these widgets and [EditorCtx].
+ */
+internal data class EditorCtx(
+    val f: (String) -> String,
+    val setF: (String, String) -> Unit,
+    val showTransport: Boolean,
+    val onShowTransport: (Boolean) -> Unit,
+    val showSecurity: Boolean,
+    val onShowSecurity: (Boolean) -> Unit,
+    val showEch: Boolean,
+    val onShowEch: (Boolean) -> Unit,
+    val showAdvanced: Boolean,
+    val onShowAdvanced: (Boolean) -> Unit,
+    val showFinalMask: Boolean,
+    val onShowFinalMask: (Boolean) -> Unit,
+)
+
+/**
+ * A collapsible section (3.2.19, in the shape of the settings
+ * screen's SettingsGroup): a surface card with a hairline border, a
+ * header row with a chevron that turns as it opens, and the content
+ * below it. The core fields stay outside the sections, always
+ * visible; the changeable parts hide behind one of these.
+ */
+@Composable
+internal fun ManualSection(
+    titleRes: Int,
+    expanded: Boolean,
+    onExpandedChange: (Boolean) -> Unit,
+    content: @Composable ColumnScope.() -> Unit,
+) {
+    Column(
+        modifier = Modifier
+            .fillMaxWidth()
+            .padding(bottom = 8.dp)
+            .background(LiteColors.surface, RoundedCornerShape(14.dp))
+            .border(1.dp, LiteColors.hairline, RoundedCornerShape(14.dp))
+            .clip(RoundedCornerShape(14.dp)),
+    ) {
+        Row(
+            modifier = Modifier
+                .fillMaxWidth()
+                .clickable { onExpandedChange(!expanded) }
+                .padding(horizontal = 14.dp, vertical = 12.dp),
+            verticalAlignment = Alignment.CenterVertically,
+        ) {
+            Text(
+                text = stringResource(titleRes),
+                fontSize = 13.sp,
+                fontWeight = androidx.compose.ui.text.font.FontWeight.SemiBold,
+                color = LiteColors.textSecondary,
+                fontFamily = Vazirmatn,
+                modifier = Modifier.weight(1f),
+            )
+            Box(
+                modifier = Modifier.graphicsLayer { rotationZ = if (expanded) 0f else -90f },
+            ) {
+                ChevronDownIcon(size = 16.dp, color = LiteColors.textSecondary)
+            }
+        }
+        if (expanded) {
+            Column(
+                modifier = Modifier
+                    .fillMaxWidth()
+                    .padding(start = 14.dp, end = 14.dp, bottom = 12.dp),
+                content = content,
+            )
+        }
+    }
+}
+
+@Composable
+internal fun ManualField(
+    labelRes: Int,
+    value: String,
+    onValueChange: (String) -> Unit,
+    singleLine: Boolean = true,
+    minLines: Int = 1
+) {
+    OutlinedTextField(
+        value = value,
+        onValueChange = onValueChange,
+        label = {
+            Text(
+                text = stringResource(labelRes),
+                fontSize = 13.sp,
+                color = LiteColors.textSecondary,
+                fontFamily = Vazirmatn
+            )
+        },
+        singleLine = singleLine,
+        minLines = minLines,
+        textStyle = TextStyle(
+            fontFamily = Vazirmatn,
+            fontSize = 14.sp,
+            color = LiteColors.text,
+            textDirection = TextDirection.Ltr
+        ),
+        colors = OutlinedTextFieldDefaults.colors(
+            focusedBorderColor = LiteColors.hairlineStrong,
+            unfocusedBorderColor = LiteColors.hairline,
+            cursorColor = LiteColors.accent,
+            focusedContainerColor = androidx.compose.ui.graphics.Color.Transparent,
+            unfocusedContainerColor = androidx.compose.ui.graphics.Color.Transparent
+        ),
+        shape = RoundedCornerShape(10.dp),
+        modifier = Modifier
+            .fillMaxWidth()
+            .padding(bottom = 8.dp)
+    )
+}
+
+/**
+ * Stream-security fields (3.2.7, PattNG's CommonStreamSecurityFields):
+ * fingerprint picker, allow-insecure (TLS only), ALPN + cipher suites
+ * (TLS only), Reality public key + short id (Reality only).
+ */
+@Composable
+internal fun TlsFields(
+    security: String,
+    f: (String) -> String,
+    setF: (String, String) -> Unit
+) {
+    if (security == "none") return
+    ManualCycleRow(
+        labelRes = R.string.manual_fingerprint,
+        options = listOf(
+            "", "chrome", "firefox", "safari", "ios", "android",
+            "edge", "qq", "random", "randomized"
+        ),
+        selected = f("fp"),
+        onSelect = { setF("fp", it) }
+    )
+    if (security == "tls") {
+        ManualSwitchRow(
+            labelRes = R.string.manual_allow_insecure,
+            checked = f("allowInsecure") == "1",
+            onChange = { setF("allowInsecure", if (it) "1" else "0") }
+        )
+        ManualField(
+            labelRes = R.string.manual_alpn,
+            value = f("alpn"),
+            onValueChange = { setF("alpn", it) }
+        )
+        ManualField(
+            labelRes = R.string.manual_cipher_suites,
+            value = f("cs"),
+            onValueChange = { setF("cs", it) }
+        )
+        // 3.2.9 (PattNG, the rest): ECH config list + the outbound
+        // the ECH query goes through (raw JSON), verify peer cert by
+        // name, pinned CA SHA-256.
+        ManualField(
+            labelRes = R.string.manual_ech,
+            value = f("ech"),
+            onValueChange = { setF("ech", it) }
+        )
+        ManualField(
+            labelRes = R.string.manual_ech_outbound,
+            value = f("echOutbound"),
+            onValueChange = { setF("echOutbound", it) }
+        )
+        ManualField(
+            labelRes = R.string.manual_vcn,
+            value = f("vcn"),
+            onValueChange = { setF("vcn", it) }
+        )
+        ManualField(
+            labelRes = R.string.manual_pcs,
+            value = f("pcs"),
+            onValueChange = { setF("pcs", it) }
+        )
+    }
+    if (security == "reality") {
+        ManualField(
+            labelRes = R.string.manual_reality_pbk,
+            value = f("pbk"),
+            onValueChange = { setF("pbk", it) }
+        )
+        ManualField(
+            labelRes = R.string.manual_reality_sid,
+            value = f("sid"),
+            onValueChange = { setF("sid", it) }
+        )
+        ManualField(
+            labelRes = R.string.manual_spx,
+            value = f("spx"),
+            onValueChange = { setF("spx", it) }
+        )
+        ManualField(
+            labelRes = R.string.manual_pqv,
+            value = f("pqv"),
+            onValueChange = { setF("pqv", it) }
+        )
+    }
+}
+
+/** Tap-to-cycle row (like the Settings screen's CycleRow). */
+@Composable
+internal fun ManualCycleRow(
+    labelRes: Int,
+    options: List<String>,
+    selected: String,
+    onSelect: (String) -> Unit
+) {
+    Row(
+        modifier = Modifier
+            .fillMaxWidth()
+            .clickable(onClick = {
+                val idx = options.indexOf(selected).takeIf { it >= 0 } ?: 0
+                onSelect(options[(idx + 1).mod(options.size)])
+            })
+            .padding(bottom = 8.dp),
+        verticalAlignment = Alignment.CenterVertically
+    ) {
+        Text(
+            text = stringResource(labelRes),
+            fontSize = 13.sp,
+            color = LiteColors.textSecondary,
+            fontFamily = Vazirmatn,
+            modifier = Modifier.weight(1f)
+        )
+        Text(
+            text = selected.ifEmpty { stringResource(R.string.manual_fingerprint_default) },
+            fontSize = 13.sp,
+            fontWeight = androidx.compose.ui.text.font.FontWeight.Bold,
+            color = LiteColors.accent,
+            fontFamily = Vazirmatn
+        )
+    }
+}
+
+/** Label + switch row. */
+@Composable
+internal fun ManualSwitchRow(
+    labelRes: Int,
+    checked: Boolean,
+    onChange: (Boolean) -> Unit
+) {
+    Row(
+        modifier = Modifier
+            .fillMaxWidth()
+            .padding(bottom = 8.dp),
+        verticalAlignment = Alignment.CenterVertically
+    ) {
+        Text(
+            text = stringResource(labelRes),
+            fontSize = 13.sp,
+            color = LiteColors.textSecondary,
+            fontFamily = Vazirmatn,
+            modifier = Modifier.weight(1f)
+        )
+        Switch(
+            checked = checked,
+            onCheckedChange = onChange,
+            colors = SwitchDefaults.colors(
+                checkedThumbColor = LiteColors.accent,
+                checkedTrackColor = LiteColors.accent.copy(alpha = 0.5f)
+            )
+        )
+    }
+}
+
+@Composable
+internal fun ManualChipRow(
+    labelRes: Int,
+    options: List<String>,
+    selected: String,
+    onSelect: (String) -> Unit
+) {
+    Column(modifier = Modifier.padding(bottom = 8.dp)) {
+        Text(
+            text = stringResource(labelRes),
+            fontSize = 13.sp,
+            color = LiteColors.textSecondary,
+            fontFamily = Vazirmatn
+        )
+        Spacer(Modifier.height(6.dp))
+        Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
+            for (opt in options) {
+                ManualChip(
+                    label = opt,
+                    selected = selected == opt,
+                    onClick = { onSelect(opt) }
+                )
+            }
+        }
+    }
+}
+
+/**
+ * Chip row where the shown label differs from the stored value
+ * (1.0.5, VLESS flow: "vision" stores "xtls-rprx-vision").
+ */
+@Composable
+internal fun ManualMappedChipRow(
+    labelRes: Int,
+    options: List<Pair<String, String>>,
+    selected: String,
+    onSelect: (String) -> Unit
+) {
+    Column(modifier = Modifier.padding(bottom = 8.dp)) {
+        Text(
+            text = stringResource(labelRes),
+            fontSize = 13.sp,
+            color = LiteColors.textSecondary,
+            fontFamily = Vazirmatn
+        )
+        Spacer(Modifier.height(6.dp))
+        Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
+            for ((label, value) in options) {
+                ManualChip(
+                    label = label,
+                    selected = selected == value,
+                    onClick = { onSelect(value) }
+                )
+            }
+        }
+    }
+}
+
+@Composable
+internal fun ManualChip(label: String, selected: Boolean, onClick: () -> Unit) {
+    androidx.compose.foundation.layout.Box(
+        modifier = Modifier
+            .background(
+                if (selected) LiteColors.accent
+                else androidx.compose.ui.graphics.Color.Transparent,
+                RoundedCornerShape(20.dp)
+            )
+            .border(
+                1.dp,
+                if (selected) LiteColors.accent else LiteColors.hairlineStrong,
+                RoundedCornerShape(20.dp)
+            )
+            .clickable(onClick = onClick)
+            .padding(horizontal = 14.dp, vertical = 8.dp),
+        contentAlignment = androidx.compose.ui.Alignment.Center
+    ) {
+        Text(
+            text = label,
+            fontSize = 13.sp,
+            fontWeight = androidx.compose.ui.text.font.FontWeight.Bold,
+            color = if (selected) androidx.compose.ui.graphics.Color.White
+            else LiteColors.text,
+            fontFamily = Vazirmatn
+        )
+    }
+}
+
+// ---- finalMask (1.0.5, PattNG) ----
+
+/**
+ * The finalMask presets from PattNG (res/values/arrays.xml,
+ * final_mask_preset_values), verbatim: two TCP fragment presets
+ * and one UDP noise preset (24 noise packets, reset 28).
+ */
+internal object FinalMaskPresets {
+    const val TLSHELLO_0_LEN =
+        """{"tcp": [{"type": "fragment", "settings": {"packets": "tlshello", "lengths": ["0", "104", "1"], "delays": ["0"], "maxSplit": "0"}}, {"type": "fragment", "settings": {"packets": "1-1", "lengths": ["114", "1"], "delays": ["1"], "maxSplit": "11"}}]}"""
+    const val TLSHELLO =
+        """{"tcp": [{"type": "fragment", "settings": {"packets": "tlshello", "lengths": ["6", "98", "1"], "delays": ["0"], "maxSplit": "0"}}, {"type": "fragment", "settings": {"packets": "1-1", "lengths": ["114", "1"], "delays": ["1"], "maxSplit": "11"}}]}"""
+    val UDP_NOISE: String
+        get() {
+            val items = List(24) { """{"rand": "1200-1230", "delay": "10"}""" }.joinToString(", ")
+            return """{"udp": [{"type": "noise", "settings": {"reset": "28", "noise": [$items]}}]}"""
+        }
+}
+
+/**
+ * The finalMask section (1.0.5, PattNG's FinalMaskField): a
+ * free-form JSON field with a preset picker. The JSON is emitted
+ * verbatim as streamSettings.finalmask and replaces any generated
+ * mask (fragment, KCP header/seed, salamander).
+ */
+@Composable
+internal fun FinalMaskFields(ctx: EditorCtx) {
+    ManualSection(
+        titleRes = R.string.manual_section_finalmask,
+        expanded = ctx.showFinalMask,
+        onExpandedChange = ctx.onShowFinalMask,
+    ) {
+        ManualField(
+            labelRes = R.string.manual_finalmask,
+            value = ctx.f("finalmask"),
+            onValueChange = { ctx.setF("finalmask", it) },
+            singleLine = false,
+            minLines = 3
+        )
+        Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
+            ManualChip(
+                label = "tlshello-0-len",
+                selected = ctx.f("finalmask") == FinalMaskPresets.TLSHELLO_0_LEN,
+                onClick = { ctx.setF("finalmask", FinalMaskPresets.TLSHELLO_0_LEN) }
+            )
+            ManualChip(
+                label = "tlshello",
+                selected = ctx.f("finalmask") == FinalMaskPresets.TLSHELLO,
+                onClick = { ctx.setF("finalmask", FinalMaskPresets.TLSHELLO) }
+            )
+            ManualChip(
+                label = "udp-noise",
+                selected = ctx.f("finalmask") == FinalMaskPresets.UDP_NOISE,
+                onClick = { ctx.setF("finalmask", FinalMaskPresets.UDP_NOISE) }
+            )
+        }
+        Text(
+            text = stringResource(R.string.manual_finalmask_hint),
+            fontSize = 12.sp,
+            color = LiteColors.textSecondary,
+            fontFamily = Vazirmatn
+        )
+    }
+}
+
+/**
+ * KCP fields (1.0.5, PattNG's KCP branch of CommonNetworkFields):
+ * header type (tap to cycle), seed, MTU, TTI. Shown only when the
+ * network is kcp.
+ */
+@Composable
+internal fun KcpFields(ctx: EditorCtx) {
+    ManualCycleRow(
+        labelRes = R.string.manual_kcp_header,
+        options = listOf("none", "srtp", "utp", "wechat-video", "dtls", "wireguard", "dns"),
+        selected = ctx.f("headerType").ifEmpty { "none" },
+        onSelect = { ctx.setF("headerType", it) }
+    )
+    ManualField(
+        labelRes = R.string.manual_kcp_seed,
+        value = ctx.f("kcpSeed"),
+        onValueChange = { ctx.setF("kcpSeed", it) }
+    )
+    ManualField(
+        labelRes = R.string.manual_kcp_mtu,
+        value = ctx.f("kcpMtu"),
+        onValueChange = { ctx.setF("kcpMtu", it) }
+    )
+    ManualField(
+        labelRes = R.string.manual_kcp_tti,
+        value = ctx.f("kcpTti"),
+        onValueChange = { ctx.setF("kcpTti", it) }
+    )
+}
