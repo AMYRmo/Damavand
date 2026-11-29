@@ -2,7 +2,6 @@ package com.amyrmo.damavand.lite
 
 import android.content.Context
 import android.content.Intent
-import kotlinx.coroutines.runBlocking
 
 /**
  * Resolve a stored selected id — a profile id, `chain:<id>` or
@@ -24,13 +23,15 @@ import kotlinx.coroutines.runBlocking
  */
 object StartIntent {
 
-    fun build(context: Context, selectedId: String?): Intent? {
+    /**
+     * 1.0.7 (D-1): suspend — the DataStore reads used to runBlocking
+     * on the caller's thread (main, in the Tasker receiver path).
+     */
+    suspend fun build(context: Context, selectedId: String?): Intent? {
         if (selectedId.isNullOrEmpty()) return null
         val store = SettingsStore(context)
         val repo = ProfileRepository(context)
-        val (testUrl, killSwitch) = runBlocking {
-            store.testUrlNow() to store.killSwitchNow()
-        }
+        val (testUrl, killSwitch) = store.testUrlNow() to store.killSwitchNow()
         val profiles = repo.loadProfiles()
         val links: List<String>
         var autoSelect = false
