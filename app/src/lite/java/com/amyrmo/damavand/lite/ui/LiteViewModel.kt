@@ -43,6 +43,7 @@ import com.amyrmo.damavand.lite.ProfileRepository
 import com.amyrmo.damavand.lite.R
 import com.amyrmo.damavand.lite.RoutingRule
 import com.amyrmo.damavand.lite.SubscriptionPreset
+import com.amyrmo.damavand.lite.SubscriptionSchedule
 import com.amyrmo.damavand.lite.RoutingStore
 import com.amyrmo.damavand.lite.RulesetImporter
 import com.amyrmo.damavand.lite.SettingsStore
@@ -57,6 +58,7 @@ import kotlinx.coroutines.NonCancellable
 import kotlinx.coroutines.currentCoroutineContext
 import kotlinx.coroutines.delay
 import kotlinx.coroutines.ensureActive
+import kotlinx.coroutines.isActive
 import kotlinx.coroutines.flow.MutableStateFlow
 import kotlinx.coroutines.flow.SharingStarted
 import kotlinx.coroutines.flow.StateFlow
