@@ -6,7 +6,12 @@ import androidx.work.WorkerParameters
 import com.amyrmo.damavand.lite.ProfileRepository
 import java.io.IOException
 
-/** Background subscription refresh (WorkManager, 12 h, Wi-Fi-only). */
+/** Background subscription refresh (WorkManager, Wi-Fi-only).
+ * 1.0.9 (ZedSecure `SubscriptionAutoUpdate.runDue`): only the
+ * subscriptions that are DUE refresh — a sub whose interval has not
+ * elapsed is skipped, instead of every sub re-fetching on every
+ * tick. The period itself follows the global update interval
+ * (LiteViewModel.scheduleSubRefresh). */
 class SubRefreshWorker(appContext: Context, params: WorkerParameters) :
     CoroutineWorker(appContext, params) {
 
@@ -19,7 +24,12 @@ class SubRefreshWorker(appContext: Context, params: WorkerParameters) :
             // (or the fetch threw an IOException); a run with at least
             // one success, or failures that are not the network's fault
             // (bad link, no usable configs), is a success.
-            val result = ProfileRepository(applicationContext).refreshAllDetailed()
+            val repo = ProfileRepository(applicationContext)
+            val interval = runCatching {
+                com.amyrmo.damavand.lite.SettingsStore(applicationContext)
+                    .subUpdateIntervalHoursNow()
+            }.getOrDefault(12)
+            val result = repo.refreshAllDetailed(onlyDue = true, globalHours = interval)
             val tried = result.perSub.values
             // A 4xx is the server saying no — retrying will not fix it.
             val transient = { r: ProfileRepository.FetchResult ->
