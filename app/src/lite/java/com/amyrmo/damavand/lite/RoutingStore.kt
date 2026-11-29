@@ -99,6 +99,24 @@ class RoutingStore(private val context: Context) {
         }
     }
 
+    /**
+     * Append rules from a ruleset import (1.0.6, PattNG P76):
+     * locked rules already stored are never touched, and a rule
+     * whose (name, pattern, action) already exists is skipped, so
+     * re-importing the same URL never duplicates. Returns how many
+     * were actually added.
+     */
+    fun addRules(rules: List<RoutingRule>): Int {
+        synchronized(fileLock) {
+            val config = loadRouting()
+            val existing = config.rules.map { Triple(it.name, it.pattern, it.action) }.toSet()
+            val fresh = rules.filter { Triple(it.name, it.pattern, it.action) !in existing }
+            if (fresh.isEmpty()) return 0
+            saveRouting(config.copy(rules = config.rules + fresh))
+            return fresh.size
+        }
+    }
+
     // ---- per-app proxy ----
 
     fun loadPerApp(): PerAppConfig {
