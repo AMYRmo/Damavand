@@ -160,7 +160,8 @@ object RulesetImporter {
             )
         ) {
             is HttpFetch.Outcome.Ok -> try {
-                outcome.connection.inputStream.bufferedReader().use { it.readText() }
+                // 1.0.7 (C-20): a ruleset JSON is capped at 10 MB.
+                outcome.connection.inputStream.use { HttpFetch.readTextCapped(it, 10 * 1024 * 1024) }
             } catch (_: Exception) {
                 null
             } finally {
