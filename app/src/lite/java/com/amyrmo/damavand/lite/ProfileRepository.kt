@@ -526,7 +526,11 @@ class ProfileRepository(private val context: Context) {
                             title = info?.title?.ifBlank { it.title } ?: it.title,
                         ) else it
                     })
-                    FetchResult.Ok(fresh, fetched.skippedUnsupported, info)
+                    // 1.0.7 (C-19): report what was actually STORED
+                    // (post-dedupe, post-deleted-filter), not the
+                    // pre-dedupe fetch — the UI showed more "added"
+                    // than was really saved.
+                    FetchResult.Ok(freshWithPing, fetched.skippedUnsupported, info)
                 }
             }
             else -> fetched
@@ -599,7 +603,12 @@ class ProfileRepository(private val context: Context) {
             // even when userInfo is null.
             val info = userInfo?.copy(title = title)
                 ?: title.takeIf { it.isNotBlank() }?.let { SubUserInfo(title = it) }
-            Triple(conn.inputStream.bufferedReader().readText(), info, null)
+            // 1.0.7 (C-20): never load an unbounded body into memory
+            // — a hostile/misbehaving panel could OOM the app. A
+            // subscription is text; 10 MB is far above any real one.
+            val body = conn.inputStream.use { HttpFetch.readTextCapped(it, 10 * 1024 * 1024) }
+                ?: return Triple(null, null, null)
+            Triple(body, info, null)
         } catch (_: Exception) {
             Triple(null, null, null)
         } finally {
@@ -674,7 +683,7 @@ class ProfileRepository(private val context: Context) {
         val normalized = normalizeSubUrl(url)
         val candidates = listOfNotNull(normalized, jsDelivrMirror(normalized)).distinct()
         var anyBody = false
-        var skipped = 0
+        var maxSkipped = 0
         var lastHttpStatus: Int? = null
         for (candidate in candidates) {
             val (body, userInfo, httpStatus) = fetchBody(candidate)
@@ -683,15 +692,17 @@ class ProfileRepository(private val context: Context) {
             anyBody = true
             val text = decodeSubscriptionBody(body)
             val (profiles, skippedHere) = parseLinks(text, url)
-            // 1.0.1.2 (#112): the count belongs to THIS candidate's
-            // body — maxOf() across the primary + the jsDelivr mirror
-            // reported a failed candidate's count on a successful
-            // fetch (e.g. an error page's 5 "unsupported" links).
-            skipped = skippedHere
-            if (profiles.isNotEmpty()) return FetchResult.Ok(profiles, skipped, userInfo)
+            // 1.0.7 (C-22): the Ok count belongs to THIS candidate's
+            // body (#112 — a failed candidate's count must not ride
+            // on a successful fetch). But when NO candidate yields
+            // profiles, the NoUsableLinks count is the largest seen,
+            // not the last candidate's — a mirror with 0 links used
+            // to hide the primary's 5 unsupported ones.
+            maxSkipped = maxOf(maxSkipped, skippedHere)
+            if (profiles.isNotEmpty()) return FetchResult.Ok(profiles, skippedHere, userInfo)
         }
         return if (anyBody) {
-            FetchResult.NoUsableLinks(skipped)
+            FetchResult.NoUsableLinks(maxSkipped)
         } else if (lastHttpStatus != null) {
             FetchResult.HttpError(lastHttpStatus)
         } else {
