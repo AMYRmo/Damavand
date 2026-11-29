@@ -89,6 +89,7 @@ fun SettingsScreen(
     val autoConnect by vm.autoConnect.collectAsState(initial = false)
     val batterySaver by vm.batterySaver.collectAsState(initial = true)
     val subAutoUpdate by vm.subAutoUpdate.collectAsState(initial = true)
+    val subUpdateIntervalHours by vm.subUpdateIntervalHours.collectAsState(initial = 12)
     val geoState by vm.geoState.collectAsState()
     // 1.0.6 (PattNG P76, 0a55a90f): which asset is downloading from
     // its URL right now, for the row spinner.
@@ -546,6 +547,27 @@ fun SettingsScreen(
                 checked = subAutoUpdate,
                 onCheckedChange = { vm.setSubAutoUpdate(it) }
             )
+            // 1.0.11 (§9, ZedSecure SettingsScreen): the global update
+            // interval — tap cycles the presets; a provider's own
+            // interval, when shorter, wins (see the note below).
+            GroupDivider()
+            IntervalRow(
+                currentHours = subUpdateIntervalHours,
+                enabled = subAutoUpdate,
+                onSelect = { vm.setSubUpdateIntervalHours(it) }
+            )
+            if (subAutoUpdate) {
+                GroupDivider()
+                Text(
+                    text = stringResource(R.string.settings_sub_interval_provider_body),
+                    fontSize = 12.sp,
+                    color = LiteColors.textSecondary,
+                    fontFamily = Vazirmatn,
+                    modifier = Modifier
+                        .fillMaxWidth()
+                        .padding(horizontal = 16.dp, vertical = 12.dp)
+                )
+            }
         }
         Spacer(Modifier.height(24.dp))
 
@@ -1432,6 +1454,73 @@ private fun ThemeRow(
             fontFamily = Vazirmatn
         )
     }
+}
+
+@Composable
+private fun IntervalRow(
+    currentHours: Int,
+    enabled: Boolean,
+    onSelect: (Int) -> Unit
+) {
+    // 1.0.11 (§9, ZedSecure SettingsScreen): the global subscription
+    // update interval — like LanguageRow, tap cycles the presets
+    // [1, 3, 6, 12, 24, 48, 72, 168] (+ the current value); disabled
+    // while auto-update is off.
+    val options = (listOf(1, 3, 6, 12, 24, 48, 72, 168) + currentHours).distinct().sorted()
+    val titleColor = if (enabled) LiteColors.text else LiteColors.textMuted
+    val valueColor = if (enabled) LiteColors.accent else LiteColors.textMuted
+    Row(
+        modifier = Modifier
+            .fillMaxWidth()
+            .defaultMinSize(minHeight = 56.dp)
+            .clickable(enabled = enabled, onClick = {
+                val idx = options.indexOf(currentHours).takeIf { it >= 0 } ?: 0
+                onSelect(options[(idx + 1).mod(options.size)])
+            })
+            .padding(horizontal = 16.dp, vertical = 12.dp),
+        verticalAlignment = Alignment.CenterVertically
+    ) {
+        Column(modifier = Modifier.weight(1f)) {
+            Text(
+                text = stringResource(R.string.settings_sub_interval),
+                fontSize = 14.sp,
+                fontWeight = FontWeight.SemiBold,
+                color = titleColor,
+                fontFamily = Vazirmatn
+            )
+            Spacer(Modifier.height(2.dp))
+            Text(
+                text = stringResource(R.string.settings_sub_interval_provider_title),
+                fontSize = 12.sp,
+                color = LiteColors.textSecondary,
+                fontFamily = Vazirmatn,
+                maxLines = 2
+            )
+        }
+        Spacer(Modifier.width(12.dp))
+        Text(
+            text = subIntervalLabel(currentHours),
+            fontSize = 14.sp,
+            fontWeight = FontWeight.SemiBold,
+            color = valueColor,
+            fontFamily = Vazirmatn
+        )
+    }
+}
+
+@Composable
+private fun subIntervalLabel(hours: Int): String = when {
+    hours == 1 -> stringResource(R.string.settings_sub_interval_hour)
+    hours == 24 -> stringResource(R.string.settings_sub_interval_day)
+    hours == 168 -> stringResource(R.string.settings_sub_interval_week)
+    hours % 24 == 0 -> stringResource(
+        R.string.settings_sub_interval_days,
+        LiteFormat.toPersian((hours / 24).toString())
+    )
+    else -> stringResource(
+        R.string.settings_sub_interval_hours,
+        LiteFormat.toPersian(hours.toString())
+    )
 }
 
 @Composable
