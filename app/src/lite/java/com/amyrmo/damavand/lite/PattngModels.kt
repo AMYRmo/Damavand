@@ -4,13 +4,14 @@ import kotlinx.serialization.Serializable
 
 /**
  * A subscription (3.1.0, PattNG; rewritten 1.0.9 from ZedSecure
- * 3.2.0): a URL with its own name, last refresh time and auto-update
- * flag. Profiles remember which subscription they came from via
- * [Profile.subscriptionUrl] — the URL stays the profile linkage key
- * (so no other file has to change); [id] is the subscription's own
- * stable identity for rename / URL-edit / reorder / UI state.
- * `url == ""` (or a `group://<id>` URL) is a manual group, not a
- * subscription — the same convention as ZedSecure.
+ * 3.2.0; id linkage 1.0.11): a URL with its own name, last refresh
+ * time and auto-update flag. Profiles remember which subscription
+ * they came from via [Profile.subscriptionId] — the subscription's
+ * [id], NOT its URL — so a URL edit touches only this row (ZedSecure
+ * `editSubscription`). A manual group is a subscription whose `url`
+ * is `""` in ZedSecure; Damavand keeps its `group://<id>` marker URL
+ * as the group discriminator (the id is the group's identity either
+ * way) — see [ProfileRepository.loadSubscriptions].
  */
 @Serializable
 data class Subscription(
