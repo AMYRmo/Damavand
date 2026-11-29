@@ -28,7 +28,11 @@ object HevTunCore {
         // The core's SOCKS inbound requires auth when a user is set.
         socksUser: String = "",
         socksPass: String = "",
-    ): Boolean {
+    ): Boolean = synchronized(this) {
+        if (TProxyService.loadFailed) {
+            AppLog.e(TAG, "hev library failed to load; not starting")
+            return false
+        }
         if (running) return false
         stopping?.let { previous ->
             val onMain = android.os.Looper.myLooper() == android.os.Looper.getMainLooper()
@@ -55,7 +59,8 @@ object HevTunCore {
             TProxyService.TProxyStartService(file.absolutePath, fd)
             running = true
             true
-        } catch (e: Exception) {
+        } catch (e: Throwable) {
+            // 1.0.7 (B-7): the native start can throw Errors too.
             AppLog.e(TAG, "start failed", e)
             false
         }
@@ -64,9 +69,27 @@ object HevTunCore {
     private val STOP_JOIN_MS = 1_500L
     private val STOP_JOIN_WORKER_MS = 10_000L
 
-    fun stop() {
-        if (!running) return
+    /**
+     * Stops hev. Returns true when the native stop actually finished
+     * within the join window (1.0.7, B-4): the caller must NOT close
+     * the tun fd until this is true — closing it under a still-running
+     * native reader is a use-after-close. When false, use
+     * [awaitStopped] before closing the fd (see stopTunnel).
+     */
+    fun stop(): Boolean = synchronized(this) {
+        if (!running) return true
         running = false
+        // 1.0.7 (B-5): start/stop are serialised on the object lock,
+        // so two callers can no longer both see running==true and
+        // spawn two stop threads (the second overwrote `stopping` and
+        // orphaned the first). A previous stop worker is joined before
+        // a new one is created.
+        stopping?.let { previous ->
+            if (previous.isAlive) {
+                val onMain = android.os.Looper.myLooper() == android.os.Looper.getMainLooper()
+                previous.join(if (onMain) STOP_JOIN_MS else STOP_JOIN_WORKER_MS)
+            }
+        }
         val worker = Thread(
             { runCatching { TProxyService.TProxyStopService() }.onFailure { AppLog.e(TAG, "stop failed", it) } },
             "hev-stop",
@@ -75,7 +98,21 @@ object HevTunCore {
         worker.start()
         val onMain = android.os.Looper.myLooper() == android.os.Looper.getMainLooper()
         worker.join(if (onMain) STOP_JOIN_MS else STOP_JOIN_WORKER_MS)
-        if (worker.isAlive) AppLog.w(TAG, "hev still stopping")
+        if (worker.isAlive) {
+            AppLog.w(TAG, "hev still stopping")
+            return false
+        }
+        stopping = null
+        return true
+    }
+
+    /** Waits (up to [timeoutMs]) for the in-flight native stop to finish. */
+    fun awaitStopped(timeoutMs: Long): Boolean {
+        val worker = synchronized(this) { stopping } ?: return true
+        worker.join(timeoutMs)
+        val done = !worker.isAlive
+        if (done) synchronized(this) { if (stopping === worker) stopping = null }
+        return done
     }
 
     internal fun buildYaml(
