@@ -622,11 +622,16 @@ class LiteVpnService : VpnService() {
                 broadcastStatus()
                 stopTunnel()
             } finally {
-                // 3.2.23: release only once this worker has fully
-                // unwound (its failure path already ran stopTunnel):
+                // 1.0.4 (B-1): release the guard ONLY when this worker's
+                // session is still the current one. The old code cleared
+                // it unconditionally, so an old worker unwinding after a
+                // newer connect had claimed the guard cleared the NEW
+                // session's claim — and two connects ran at once.
+                // (3.2.23: release only once this worker has fully
+                // unwound — its failure path already ran stopTunnel — so
                 // a new start claimed earlier could otherwise overlap
-                // this worker's teardown and kill the new core.
-                connectInFlight.set(false)
+                // this worker's teardown and kill the new core.)
+                if (sessionGen.get() == gen) connectInFlight.set(false)
             }
         }, "lite-connect").also { it.start() }
     }
@@ -757,7 +762,7 @@ class LiteVpnService : VpnService() {
             val profiles = repo.loadProfiles()
             chosen.any { link -> profiles.firstOrNull { it.link == link }?.isAether == true }
         }.getOrDefault(false)
-        if (links.isNotEmpty() && !chainHasAether && !realTest(chosen, testUrl)) {
+        if (links.isNotEmpty() && !chainHasAether && !realTest(chosen, testUrl, gen)) {
             lastDetail = getString(R.string.conn_server_no_response)
             broadcastStatus()
             stopTunnel()
@@ -768,7 +773,7 @@ class LiteVpnService : VpnService() {
     }
 
     /** Start Xray with [links] on the resolved test port and fetch the test URL through it. */
-    private fun realTest(links: List<String>, testUrl: String): Boolean {
+    private fun realTest(links: List<String>, testUrl: String, gen: Int): Boolean {
         val geoReady = GeoDownloader(applicationContext).isReady()
         // The fastest-connect probe talks SOCKS to the core, so the
         // local proxy is forced on here whatever the setting says.
@@ -803,7 +808,10 @@ class LiteVpnService : VpnService() {
         } catch (_: Exception) {
             return false
         } finally {
-            XrayController.stop()
+            // 1.0.4 (B-3): stop the test core ONLY when this session is
+            // still the current one — an old worker's finally used to
+            // stop the NEW session's core mid-connect.
+            if (sessionGen.get() == gen) XrayController.stop()
         }
     }
 
@@ -953,7 +961,14 @@ class LiteVpnService : VpnService() {
         // Tor without the transport binary still runs — direct Tor,
         // just no bridges where Tor is blocked; the core says so itself.
         AetherEngine.start(this, core) { onAetherExit() }
+        // 1.0.4 (A-1): the old loop waited FOREVER in 30 s slices while
+        // the core stayed alive — a scanning core that never listened
+        // left the UI stuck on Connecting with no way out. Five minutes
+        // is generous (a scan can take minutes) but the connect must
+        // eventually fail instead of hanging.
+        val aetherDeadlineMs = System.currentTimeMillis() + 300_000L
         while (true) {
+            if (System.currentTimeMillis() > aetherDeadlineMs) break
             if (AetherEngine.awaitListening(30_000)) return true
             if (!sessionLive(gen)) return false
             if (Thread.currentThread().isInterrupted) break
@@ -1492,6 +1507,12 @@ class LiteVpnService : VpnService() {
         // 1.0.1.4: single source of truth — read once per session in
         // startTunnel, before the first notification is built.
         val batterySaver = batterySaverOn
+        // 1.0.4 (B-2): the poller belongs to ONE session generation.
+        // The old loop ran on `running && connected` alone, so after a
+        // kill-switch reconnect the OLD poller kept ticking beside the
+        // new one — doubled stats, and its 3x probe failure dropped a
+        // healthy new tunnel.
+        val gen = sessionGen.get()
         poller = Thread({
             var lastDown = 0L
             var lastUp = 0L
@@ -1499,14 +1520,14 @@ class LiteVpnService : VpnService() {
             var tick = 0
             var probeFailStreak = 0
             val pm = getSystemService(POWER_SERVICE) as PowerManager
-            while (running && connected) {
+            while (running && connected && sessionGen.get() == gen) {
                 val screenOn = pm.isInteractive
                 try {
                     Thread.sleep(if (screenOn && !batterySaver) 1000 else 10_000)
                 } catch (_: InterruptedException) {
                     break
                 }
-                if (!running || !connected) break
+                if (!running || !connected || sessionGen.get() != gen) break
                 // 3.1.1: a tick must never kill the poller silently —
                 // a dead poller freezes the Stats tab at 0 while the
                 // pill still says "connected" (3.1.0 on-device).
@@ -1574,7 +1595,9 @@ class LiteVpnService : VpnService() {
                                     "LiteVpnService",
                                     "probe failing 3x — dropping tunnel"
                                 )
-                                onTunnelDropped()
+                                // 1.0.4 (B-2): only the CURRENT session's
+                                // poller may drop the tunnel.
+                                if (sessionGen.get() == gen) onTunnelDropped()
                                 break
                             }
                         }
