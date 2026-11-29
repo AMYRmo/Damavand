@@ -22,6 +22,21 @@ import java.util.Locale
  * the application context to the controller for that lazy init.
  */
 class LiteApp : Application() {
+
+    companion object {
+        /**
+         * 1.0.7 (D-1): the process-start settings, read ONCE in
+         * onCreate (one DataStore read) and cached here, so
+         * MainActivity.attachBaseContext — which runs on every
+         * activity creation, including rotations — never blocks on
+         * the DataStore. Defaults apply until the read lands.
+         */
+        @Volatile var startupLanguage: String = "auto"
+        @Volatile var startupThemeMode: String = "system"
+        @Volatile var startupDynamicColor: Boolean = false
+        @Volatile var startupLoaded: Boolean = false
+    }
+
     override fun onCreate() {
         val previous = Thread.getDefaultUncaughtExceptionHandler()
         Thread.setDefaultUncaughtExceptionHandler { thread, throwable ->
@@ -49,8 +64,16 @@ class LiteApp : Application() {
         // it (tile, Tasker, boot, process restart) the notification
         // digits stayed Persian even in the English UI. Initialise it
         // from the persisted language here, at process start.
+        // 1.0.7 (D-1): one DataStore read for language + theme +
+        // dynamic color (was: this read here, plus three more in
+        // MainActivity.attachBaseContext on every activity creation).
         runCatching {
-            val stored = kotlinx.coroutines.runBlocking { SettingsStore(this@LiteApp).languageNow() }
+            val (stored, theme, dynamic) =
+                kotlinx.coroutines.runBlocking { SettingsStore(this@LiteApp).startupNow() }
+            startupLanguage = stored
+            startupThemeMode = theme
+            startupDynamicColor = dynamic
+            startupLoaded = true
             com.amyrmo.damavand.lite.ui.theme.LiteFormat.persianDigits =
                 LocaleHelper.resolveLanguage(stored) == "fa"
         }
