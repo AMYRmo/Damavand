@@ -5,7 +5,6 @@ import android.content.Intent
 import android.net.VpnService
 import android.os.Build
 import android.os.Bundle
-import android.widget.Toast
 import kotlinx.coroutines.runBlocking
 import java.util.Locale
 import androidx.activity.ComponentActivity
@@ -18,6 +17,7 @@ import androidx.compose.foundation.isSystemInDarkTheme
 import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.Column
 import androidx.compose.foundation.layout.fillMaxSize
+import androidx.compose.ui.Alignment
 import androidx.compose.foundation.lazy.rememberLazyListState
 import androidx.compose.foundation.rememberScrollState
 import androidx.compose.material3.MaterialTheme
@@ -119,7 +119,7 @@ class MainActivity : ComponentActivity() {
         // connection that can only fail with "VPN interface failed".
         if (result.resultCode != RESULT_OK) {
             if (connect || fastest) {
-                Toast.makeText(this, getString(R.string.vpn_permission_denied), Toast.LENGTH_SHORT).show()
+                AppNotificationManager.show(getString(R.string.vpn_permission_denied))
             }
             return@registerForActivityResult
         }
@@ -154,11 +154,7 @@ class MainActivity : ComponentActivity() {
     ) { uri ->
         if (uri != null) {
             vm.importGeoFile(uri, pendingGeoKind) { ok ->
-                Toast.makeText(
-                    this,
-                    if (ok) getString(R.string.geo_import_ok) else getString(R.string.geo_import_fail),
-                    Toast.LENGTH_SHORT
-                ).show()
+                AppNotificationManager.show(if (ok) getString(R.string.geo_import_ok) else getString(R.string.geo_import_fail))
             }
         }
     }
@@ -167,11 +163,7 @@ class MainActivity : ComponentActivity() {
     ) { uri ->
         if (uri != null) {
             vm.exportBackup(uri) { ok ->
-                Toast.makeText(
-                    this,
-                    if (ok) getString(R.string.backup_export_ok) else getString(R.string.backup_export_fail),
-                    Toast.LENGTH_SHORT
-                ).show()
+                AppNotificationManager.show(if (ok) getString(R.string.backup_export_ok) else getString(R.string.backup_export_fail))
             }
         }
     }
@@ -181,11 +173,7 @@ class MainActivity : ComponentActivity() {
     ) { uri ->
         if (uri != null) {
             vm.importBackup(uri) { ok ->
-                Toast.makeText(
-                    this,
-                    if (ok) getString(R.string.backup_import_ok) else getString(R.string.backup_import_fail),
-                    Toast.LENGTH_SHORT
-                ).show()
+                AppNotificationManager.show(if (ok) getString(R.string.backup_import_ok) else getString(R.string.backup_import_fail))
             }
         }
     }
@@ -196,11 +184,7 @@ class MainActivity : ComponentActivity() {
     ) { uri ->
         if (uri != null) {
             vm.importFile(uri) { added ->
-                Toast.makeText(
-                    this,
-                    if (added >= 0) getString(R.string.import_file_ok, added) else getString(R.string.import_file_fail),
-                    Toast.LENGTH_SHORT
-                ).show()
+                AppNotificationManager.show(if (added >= 0) getString(R.string.import_file_ok, added) else getString(R.string.import_file_fail))
             }
         }
     }
@@ -289,20 +273,12 @@ class MainActivity : ComponentActivity() {
                         // VM talks to the configured server directly.
                         onBackupToWebDav = {
                             vm.backupToWebDav { ok ->
-                                Toast.makeText(
-                                    this,
-                                    if (ok) getString(R.string.backup_webdav_export_ok) else getString(R.string.backup_webdav_export_fail),
-                                    Toast.LENGTH_SHORT
-                                ).show()
+                                AppNotificationManager.show(if (ok) getString(R.string.backup_webdav_export_ok) else getString(R.string.backup_webdav_export_fail))
                             }
                         },
                         onRestoreFromWebDav = {
                             vm.restoreFromWebDav { ok ->
-                                Toast.makeText(
-                                    this,
-                                    if (ok) getString(R.string.backup_webdav_import_ok) else getString(R.string.backup_webdav_import_fail),
-                                    Toast.LENGTH_SHORT
-                                ).show()
+                                AppNotificationManager.show(if (ok) getString(R.string.backup_webdav_import_ok) else getString(R.string.backup_webdav_import_fail))
                             }
                         },
                         onImportFile = { importFileLauncher.launch(arrayOf("*/*")) },
@@ -472,53 +448,57 @@ private fun LiteRoot(
         modifier = Modifier.fillMaxSize(),
         color = LiteColors.bg,
     ) {
-        Column(modifier = Modifier.fillMaxSize()) {
-            LiteHeader(
-                state = connection.state,
-                onErrorPillClick = { tab = 0 },
-            )
-            Box(
-                modifier = Modifier
-                    .weight(1f)
-                    .background(LiteColors.bg)
-            ) {
-                // Only the selected tab is composed (2.0.0 launch safety).
-                // A sub-screen replaces the tab content entirely.
-                val sub = subScreen
-                if (sub != null) {
-                    when (sub) {
-                        SubScreen.SUBSCRIPTIONS -> SubscriptionsScreen(vm = vm, onBack = { subScreen = null })
-                        SubScreen.ROUTING -> RoutingScreen(vm = vm, onBack = { subScreen = null })
-                        SubScreen.PER_APP -> PerAppScreen(vm = vm, onBack = { subScreen = null })
-                        SubScreen.LOGS -> LogsScreen(vm = vm, onBack = { subScreen = null })
-                        SubScreen.QR_SCAN -> ScannerScreen(vm = vm, onBack = { subScreen = null })
+        // 1.0.6 (PattNG P76, in-app notification): the host overlays
+        // the whole root, so a pill shows above whatever tab or
+        // sub-screen is open.
+        Box(modifier = Modifier.fillMaxSize()) {
+            Column(modifier = Modifier.fillMaxSize()) {
+                LiteHeader(
+                    state = connection.state,
+                    onErrorPillClick = { tab = 0 },
+                )
+                Box(
+                    modifier = Modifier
+                        .weight(1f)
+                        .background(LiteColors.bg)
+                ) {
+                    // Only the selected tab is composed (2.0.0 launch safety).
+                    // A sub-screen replaces the tab content entirely.
+                    val sub = subScreen
+                    if (sub != null) {
+                        when (sub) {
+                            SubScreen.SUBSCRIPTIONS -> SubscriptionsScreen(vm = vm, onBack = { subScreen = null })
+                            SubScreen.ROUTING -> RoutingScreen(vm = vm, onBack = { subScreen = null })
+                            SubScreen.PER_APP -> PerAppScreen(vm = vm, onBack = { subScreen = null })
+                            SubScreen.LOGS -> LogsScreen(vm = vm, onBack = { subScreen = null })
+                            SubScreen.QR_SCAN -> ScannerScreen(vm = vm, onBack = { subScreen = null })
+                        }
+                    } else {
+                        TabContent(
+                            tab = tab,
+                            vm = vm,
+                            connection = connection,
+                            profiles = profiles,
+                            selectedId = selectedId,
+                            homeDesign = homeDesign,
+                            onConnectRequest = onConnectRequest,
+                            onFastestRequest = onFastestRequest,
+                            onGoToServers = { tab = 1 },
+                            onGoToSettingsGeo = { tab = 3 },
+                            onNavigate = { subScreen = it },
+                            onExportBackup = onExportBackup,
+                            onImportBackup = onImportBackup,
+                            onBackupToWebDav = onBackupToWebDav,
+                            onRestoreFromWebDav = onRestoreFromWebDav,
+                            onImportFile = onImportFile,
+                            onImportGeo = onImportGeo,
+                            onOpenQrScan = { subScreen = SubScreen.QR_SCAN },
+                            homeScroll = homeScroll,
+                            serversList = serversList,
+                            statsScroll = statsScroll,
+                            settingsScroll = settingsScroll,
+                        )
                     }
-                } else {
-                    TabContent(
-                        tab = tab,
-                        vm = vm,
-                        connection = connection,
-                        profiles = profiles,
-                        selectedId = selectedId,
-                        homeDesign = homeDesign,
-                        onConnectRequest = onConnectRequest,
-                        onFastestRequest = onFastestRequest,
-                        onGoToServers = { tab = 1 },
-                        onGoToSettingsGeo = { tab = 3 },
-                        onNavigate = { subScreen = it },
-                        onExportBackup = onExportBackup,
-                        onImportBackup = onImportBackup,
-                        onBackupToWebDav = onBackupToWebDav,
-                        onRestoreFromWebDav = onRestoreFromWebDav,
-                        onImportFile = onImportFile,
-                        onImportGeo = onImportGeo,
-                        onOpenQrScan = { subScreen = SubScreen.QR_SCAN },
-                        homeScroll = homeScroll,
-                        serversList = serversList,
-                        statsScroll = statsScroll,
-                        settingsScroll = settingsScroll,
-                    )
-                }
             }
             if (subScreen == null) {
                 LiteBottomBar(
@@ -527,6 +507,8 @@ private fun LiteRoot(
                     onSelect = { tab = it },
                 )
             }
+            }
+            AppNotificationHost(Modifier.align(Alignment.BottomCenter))
         }
     }
     } // CompositionLocalProvider (app language direction)
