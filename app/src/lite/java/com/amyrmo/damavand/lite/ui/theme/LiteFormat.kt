@@ -62,19 +62,47 @@ object LiteFormat {
     /** Bytes → "۳۲۴ کیلوبایت" (< 1 MB), "۱۸٫۲ مگابایت" or "۱٫۲ گیگابایت" (≥ 1024 MB).
      *  3.1.2: small live sessions used to round to "۰ مگابایت" and look dead.
      *  3.2.30: 1024-based — panels (3x-ui, Remnawave) count a "GB" as 1024^3 bytes,
-     *  so 100 GiB must read "۱۰۰ گیگابایت", not "۱۰۷٫۳". Speeds stay decimal (Mbps). */
+     *  so 100 GiB must read "۱۰۰ گیگابایت", not "۱۰۷٫۳". Speeds stay decimal (Mbps).
+     *  1.0.11 (§10.4a, ZedSecure): a "B" tier below 1 KiB, GB at two
+     *  decimals, and the whole value wrapped in a left-to-right
+     *  isolate so the number never reorders inside Persian text. */
     fun formatVolume(bytes: Long): String {
-        val kb = bytes / 1024.0
-        if (!persianDigits) {
-            if (kb < 1024) return "${oneDecimal(kb)} KB"
-            val mb = kb / 1024.0
-            return if (mb >= 1024) "${oneDecimal(mb / 1024)} GB"
-            else "${oneDecimal(mb)} MB"
+        val text = when {
+            bytes <= 0 -> "0 B"
+            bytes < 1024 -> "${toPersian(bytes.toString())} B"
+            else -> {
+                val kb = bytes / 1024.0
+                if (!persianDigits) {
+                    if (kb < 1024) "${oneDecimal(kb)} KB"
+                    else {
+                        val mb = kb / 1024.0
+                        if (mb >= 1024) "${twoDecimal(mb / 1024)} GB"
+                        else "${oneDecimal(mb)} MB"
+                    }
+                } else {
+                    if (kb < 1024) "${oneDecimal(kb)} کیلوبایت"
+                    else {
+                        val mb = kb / 1024.0
+                        if (mb >= 1024) "${twoDecimal(mb / 1024)} گیگابایت"
+                        else "${oneDecimal(mb)} مگابایت"
+                    }
+                }
+            }
         }
-        if (kb < 1024) return "${oneDecimal(kb)} کیلوبایت"
-        val mb = kb / 1024.0
-        return if (mb >= 1024) "${oneDecimal(mb / 1024)} گیگابایت"
-        else "${oneDecimal(mb)} مگابایت"
+        // Left-to-right isolate (U+2066 … U+2069): the number + unit
+        // stay in order when embedded in a Persian sentence.
+        return "\u2066$text\u2069"
+    }
+
+    /** Two decimals, rounded — the GB tier of [formatVolume] (1.0.11). */
+    private fun twoDecimal(value: Double): String {
+        val rounded = kotlin.math.round(value * 100) / 100.0
+        val s = if (rounded == rounded.toLong().toDouble()) {
+            rounded.toLong().toString()
+        } else {
+            String.format(java.util.Locale.US, "%.2f", rounded)
+        }
+        return toPersian(s)
     }
 
     /** Ping ms → "۸۱ ms" (integer). */
