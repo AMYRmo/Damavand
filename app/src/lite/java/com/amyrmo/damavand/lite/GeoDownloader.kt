@@ -61,6 +61,9 @@ class GeoDownloader(private val context: Context) {
     @Volatile
     private var cancelRequested = false
 
+    /** 1.0.4 (C-13): serialises the swap sections of concurrent downloads. */
+    private val downloadLock = Any()
+
     fun cancel() {
         cancelRequested = true
     }
@@ -84,8 +87,25 @@ class GeoDownloader(private val context: Context) {
             // wrong file used to overwrite the working geo data and
             // break every geo-routed connect until re-downloaded.
             if (bytes.isEmpty() || !isValidProtobuf(bytes)) return false
-            target.writeBytes(bytes)
-            writeMeta(Meta(version = "custom", downloadedAt = System.currentTimeMillis()))
+            // 1.0.4 (C-12): the old code wrote the live file in place —
+            // an interruption left a truncated geo file that still
+            // reported Ready. Stage + rename instead, and record the
+            // real sizes so the size check in filesPresent() applies.
+            val tmp = File(context.cacheDir, "geo-import-${System.nanoTime()}.tmp")
+            tmp.writeBytes(bytes)
+            try {
+                swapIn(tmp, target)
+            } finally {
+                runCatching { tmp.delete() }
+            }
+            writeMeta(
+                Meta(
+                    version = "custom",
+                    downloadedAt = System.currentTimeMillis(),
+                    geoipSize = geoipFile.length(),
+                    geositeSize = geositeFile.length(),
+                ),
+            )
             refreshState()
             true
         } catch (_: Exception) {
@@ -152,8 +172,10 @@ class GeoDownloader(private val context: Context) {
      */
     fun downloadFromUrl(url: String, kind: String): Boolean {
         cancelRequested = false
+        // 1.0.4 (C-13): a unique scratch dir per download — concurrent
+        // downloads used to share geo-tmp/asset-url.tmp.
+        val tmpDir = File(context.cacheDir, "geo-tmp-" + System.nanoTime()).apply { mkdirs() }
         return try {
-            val tmpDir = File(context.cacheDir, "geo-tmp").apply { mkdirs() }
             val tmp = File(tmpDir, "asset-url.tmp")
             downloadFrom(url, tmp, null) {}
             when (kind) {
@@ -165,8 +187,17 @@ class GeoDownloader(private val context: Context) {
                     if (bytes.isEmpty() || !isValidProtobuf(bytes)) return false
                     val target = if (kind == "geoip") geoipFile else geositeFile
                     geoDir.mkdirs()
-                    tmp.copyTo(target, overwrite = true)
-                    writeMeta(Meta(version = "custom", downloadedAt = System.currentTimeMillis()))
+                    // 1.0.4 (C-12): stage + rename, never copyTo over
+                    // the live file — and record the real sizes.
+                    swapIn(tmp, target)
+                    writeMeta(
+                        Meta(
+                            version = "custom",
+                            downloadedAt = System.currentTimeMillis(),
+                            geoipSize = geoipFile.length(),
+                            geositeSize = geositeFile.length(),
+                        ),
+                    )
                     refreshState()
                 }
                 "psiphon" -> {
@@ -177,7 +208,7 @@ class GeoDownloader(private val context: Context) {
                     )
                     geoDir.mkdirs()
                     val copy = File(geoDir, com.amyrmo.damavand.lite.aether.PsiphonServerList.SERVERS_DAT)
-                    tmp.copyTo(copy, overwrite = true)
+                    swapIn(tmp, copy)
                     // A download from now beats the bundled list until a bundle published after it ships.
                     copy.setLastModified(System.currentTimeMillis())
                 }
@@ -187,7 +218,7 @@ class GeoDownloader(private val context: Context) {
         } catch (_: Exception) {
             false
         } finally {
-            cleanupPartial()
+            runCatching { tmpDir.deleteRecursively() }
         }
     }
 
@@ -320,8 +351,11 @@ class GeoDownloader(private val context: Context) {
         cancelRequested = false
         val wasReady = isReady()
         _state.value = State.Downloading(0)
+        // 1.0.4 (C-13): a unique scratch dir per download — two
+        // concurrent downloads used to share geo-tmp/ and overwrite
+        // each other's partial files.
+        val tmpDir = File(context.cacheDir, "geo-tmp-" + System.nanoTime()).apply { mkdirs() }
         return try {
-            val tmpDir = File(context.cacheDir, "geo-tmp").apply { mkdirs() }
             val geoipTmp = File(tmpDir, "geoip.dat")
             val geositeTmp = File(tmpDir, "geosite.dat")
             downloadOne(GEOIP_SOURCES, geoipTmp) { p ->
@@ -335,11 +369,32 @@ class GeoDownloader(private val context: Context) {
             }
             if (cancelRequested) throw InterruptedException("cancelled")
             geoDir.mkdirs()
-            // 1.0.1.18 (M11): swap via a staged temp + rename — the old
-            // copyTo truncated the live file in place, so an interruption
-            // left a corrupt geoip/geosite that still reported Ready.
-            swapIn(geoipTmp, geoipFile)
-            swapIn(geositeTmp, geositeFile)
+            // 1.0.4 (C-7): the pair swaps as ONE unit. The old code
+            // swapped geoip and then geosite with nothing between them,
+            // so a failure on the second swap left a half-new pair (new
+            // geoip + old geosite) with a meta matching neither — and
+            // swapIn already stages + renames each file, so an
+            // interruption no longer truncates the live file in place
+            // (1.0.1.18, M11). Back both live files up first; a failure
+            // rolls the first swap back. The swap section is locked
+            // (C-13), so two downloads cannot interleave their swaps.
+            synchronized(downloadLock) {
+                val geoipBak = File(geoDir, "geoip.dat.bak")
+                val geositeBak = File(geoDir, "geosite.dat.bak")
+                try {
+                    if (geoipFile.exists()) geoipFile.copyTo(geoipBak, overwrite = true)
+                    if (geositeFile.exists()) geositeFile.copyTo(geositeBak, overwrite = true)
+                    swapIn(geoipTmp, geoipFile)
+                    swapIn(geositeTmp, geositeFile)
+                } catch (e: Exception) {
+                    runCatching { if (geoipBak.exists()) geoipBak.copyTo(geoipFile, overwrite = true) }
+                    runCatching { if (geositeBak.exists()) geositeBak.copyTo(geositeFile, overwrite = true) }
+                    throw e
+                } finally {
+                    runCatching { geoipBak.delete() }
+                    runCatching { geositeBak.delete() }
+                }
+            }
             val version = java.text.SimpleDateFormat(
                 "yyyy-MM-dd", java.util.Locale.US
             ).format(java.util.Date())
@@ -352,9 +407,10 @@ class GeoDownloader(private val context: Context) {
                 )
             )
             _state.value = State.Ready(version)
+            runCatching { tmpDir.deleteRecursively() }
             true
         } catch (e: InterruptedException) {
-            cleanupPartial()
+            runCatching { tmpDir.deleteRecursively() }
             _state.value = if (wasReady) {
                 val meta = readMeta()
                 if (meta != null) State.Ready(meta.version) else State.Missing
