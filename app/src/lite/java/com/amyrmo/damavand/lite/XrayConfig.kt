@@ -140,7 +140,102 @@ object XrayConfig {
         // 1.0.5 (PattNG VMess): the VMess security ("scy") — the old
         // code hardcoded "auto" in the outbound.
         val vmessSecurity: String = "auto",
+        // 1.0.6 (PattNG P76): TLS curve preferences (comma-separated,
+        // like cipherSuites) + session resumption (only emitted when
+        // true); TCP user timeout in ms (0 = unset); Hysteria2 gecko
+        // obfs (obfs + packet-size range — the mask type stays
+        // "salamander", the range makes it gecko).
+        val curvePreferences: String = "",
+        val enableSessionResumption: Boolean = false,
+        val tcpUserTimeout: Int = 0,
+        val hyObfs: String = "",
+        val hyMinPacketSize: String = "",
+        val hyMaxPacketSize: String = "",
+        // 1.0.6 (PattNG P76 MASQUE): WARP public key (the private key
+        // is the link userinfo, i.e. Parsed.id), local address list,
+        // remote DNS list, request headers JSON. host/path ride the
+        // shared fields.
+        val masqueWarpPublicKey: String = "",
+        val masqueLocalAddress: String = "",
+        val masqueRemoteDns: String = "",
+        val masqueHeaders: String = "",
+        // 1.0.6 (PattNG P76 Custom Outbound): one outbound JSON
+        // object, stored as-written (not the whole config — that is
+        // the "custom" proto).
+        val customOutboundJson: String = "",
     )
+
+    /**
+     * 1.0.6 (PattNG P76, core/TcpUserTimeoutRule.kt — copied verbatim
+     * in shape, adapted to Damavand's Parsed): sockopt.tcpUserTimeout
+     * (ms, > 0) applies only to TCP connections. A stored value that
+     * does not apply is kept on the profile, unused — never stripped.
+     */
+    internal object TcpUserTimeoutRule {
+        fun applies(proto: String, net: String, tls: String, alpn: String): Boolean = when (proto) {
+            "socks", "http" -> true
+            "masque" -> alpn.trim() == "h2"
+            "vmess", "vless", "ss", "trojan" -> when (net.lowercase()) {
+                "kcp" -> false
+                "xhttp", "splithttp" -> !(tls == "tls" && alpn.split(",").map { it.trim() } == listOf("h3"))
+                else -> true
+            }
+            else -> false // WireGuard, Hysteria2 (UDP), custom, …
+        }
+
+        fun applies(p: Parsed): Boolean = applies(p.proto, p.net, p.tls, p.alpn)
+
+        fun valueOf(p: Parsed): Int? = p.tcpUserTimeout.takeIf { it > 0 && applies(p) }
+
+        fun parse(text: String?): Int? = text?.trim()?.toIntOrNull()?.takeIf { it > 0 }
+    }
+
+    /** 1.0.6 (PattNG P76, MasqueFmt): MASQUE defaults. */
+    internal const val MASQUE_LOCAL_ADDRESS_DEFAULT = "172.16.0.2/32,2606:4700:110:8a36::2/128"
+    internal const val MASQUE_REMOTE_DNS_DEFAULT = "1.1.1.1,1.0.0.1,2606:4700:4700::1111,2606:4700:4700::1001"
+
+    /**
+     * 1.0.6 (PattNG P76, remoteDnsServers): a MASQUE remote-DNS entry
+     * must be a bare IP literal — ports, hostnames and DoH URLs made
+     * the fork reject the whole config. Invalid entries are dropped;
+     * with nothing usable left, the defaults apply (IPv4-only when
+     * IPv6 is off).
+     */
+    internal fun masqueRemoteDnsServers(p: Parsed, settings: XraySettings): List<String> {
+        val parsed = p.masqueRemoteDns.split(",")
+            .map { it.trim().removePrefix("[").removeSuffix("]") }
+            .filter { it.isNotEmpty() && isIpLiteral(it) }
+        val fallback = MASQUE_REMOTE_DNS_DEFAULT.split(",")
+        val list = parsed.ifEmpty { fallback }
+        return list.filter { settings.ipv6Enabled || !it.contains(":") }
+            .ifEmpty { listOf("1.1.1.1") }
+    }
+
+    /** Local (WARP) addresses for a MASQUE profile, same fallback rule. */
+    internal fun masqueLocalAddresses(p: Parsed, settings: XraySettings): List<String> {
+        val parsed = p.masqueLocalAddress.split(",").map { it.trim() }.filter { it.isNotEmpty() }
+        val list = parsed.ifEmpty { MASQUE_LOCAL_ADDRESS_DEFAULT.split(",") }
+        return list.filter { settings.ipv6Enabled || !it.contains(":") }
+            .ifEmpty { listOf("172.16.0.2/32") }
+    }
+
+    /** Strict IP-literal check (no DNS lookup): IPv4 dotted quads or IPv6 literals. */
+    internal fun isIpLiteral(s: String): Boolean {
+        if (s.isEmpty()) return false
+        if (':' in s) {
+            // IPv6 literal: only hex digits, ':' and '.' (embedded v4).
+            return s.all { it.isDigit() || it in 'a'..'f' || it in 'A'..'F' || it == ':' || it == '.' } &&
+                s.count { it == ':' } >= 2
+        }
+        val parts = s.split(".")
+        if (parts.size != 4) return false
+        return parts.all { it.toIntOrNull()?.let { n -> n in 0..255 } == true }
+    }
+
+    /** 1.0.6 (PattNG P76, ProfileItem.isGeckoObfs): gecko is decided by the packet sizes too. */
+    internal fun isGeckoHy(p: Parsed): Boolean =
+        p.hyObfs.equals("gecko", ignoreCase = true) ||
+            p.hyMinPacketSize.isNotBlank() || p.hyMaxPacketSize.isNotBlank()
 
     fun parse(link: String): Parsed? {
         return try {
@@ -154,11 +249,40 @@ object XrayConfig {
             }
             if (proto !in setOf(
                     "vless", "vmess", "trojan", "ss",
-                    "socks", "http", "hysteria2", "wg", "custom"
+                    "socks", "http", "hysteria2", "wg", "custom",
+                    // 1.0.6 (PattNG P76): MASQUE + Custom Outbound.
+                    "masque", "custom-outbound"
                 )
             ) return null
             val rest = link.substringAfter("://").substringBefore("#")
             if (proto == "ss") return parseSs(rest)
+            if (proto == "custom-outbound") {
+                // custom-outbound://<base64url(one outbound JSON)> —
+                // PattNG's CustomOutboundFmt: the JSON is stored
+                // as-written and bypasses the builder (only the tag
+                // and the chain dialerProxy are applied at build).
+                // Validation is Gson-parseability only — no required
+                // keys, like PattNG (a bad outbound fails the core
+                // build, and the import/editor refuses non-JSON).
+                val json = b64decode(rest) ?: return null
+                if (!json.trimStart().startsWith("{")) return null
+                if (runCatching { Json.parseToJsonElement(json) }.getOrNull() !is JsonObject) return null
+                return Parsed(
+                    proto = "custom-outbound",
+                    addr = "",
+                    port = 0,
+                    id = "",
+                    net = "",
+                    tls = "",
+                    sni = "",
+                    path = "",
+                    host = "",
+                    flow = "",
+                    serviceName = "",
+                    alpn = "",
+                    customOutboundJson = json,
+                )
+            }
             if (proto == "custom") {
                 // custom://<base64url(full Xray config JSON)>
                 val json = b64decode(rest) ?: return null
@@ -233,6 +357,11 @@ object XrayConfig {
                     kcpTti = j.optString("kcpTti"),
                     kcpSeed = j.optString("seed"),
                     finalMaskJson = j.optString("finalMask"),
+                    // 1.0.6 (PattNG P76): cp/esr/tut ride in the
+                    // VMess JSON too (VmessFmt.kt).
+                    curvePreferences = j.optString("cp"),
+                    enableSessionResumption = j.optString("esr") == "1",
+                    tcpUserTimeout = j.optInt("tut"),
                 )
             }
             // SOCKS / HTTP may arrive as base64(user:pass@host:port).
@@ -249,7 +378,10 @@ object XrayConfig {
                 ) effectiveRest = decoded
             }
             val atIdx = effectiveRest.lastIndexOf('@')
-            if (atIdx < 0 && proto != "socks" && proto != "http") return null
+            // 1.0.6 (PattNG P76): a MASQUE link without WARP keys has
+            // no userinfo at all — like a credential-less socks link,
+            // it must not be rejected for the missing '@'.
+            if (atIdx < 0 && proto != "socks" && proto != "http" && proto != "masque") return null
             // RFC 3986 userinfo is percent-encoded (a trojan/hysteria2
             // password with '@', ':' or '+', a WireGuard key's '/', '=').
             // 1.0.1.18 (M8): a credential-less socks://host:port has no
@@ -266,30 +398,38 @@ object XrayConfig {
             val afterAt = if (atIdx < 0) effectiveRest else effectiveRest.substring(atIdx + 1)
             val hostPort = afterAt.substringBefore("?").substringBefore("/")
             val query = afterAt.substringAfter("?", "")
-            val (addr, port) = splitHostPort(hostPort)
+            // 1.0.6 (PattNG P76, Hysteria2Fmt): a missing Hysteria2
+            // port defaults to 443 instead of rejecting the link.
+            val (addr, rawPort) = splitHostPort(hostPort)
+            val port = if (rawPort != 0) rawPort else if (proto == "hysteria2") 443 else 0
             if (addr.isEmpty() || port == 0) return null
             val q = query.split("&").mapNotNull {
                 val kv = it.split("=", limit = 2)
                 if (kv.size == 2) kv[0] to URLDecoder.decode(kv[1], "UTF-8") else null
             }.toMap()
             val type = q["type"] ?: "tcp"
+            // 1.0.6 (PattNG P76, MasqueFmt): MASQUE forces TLS +
+            // network "masque"; alpn defaults to h3 and must be
+            // exactly h2 or h3 (anything else rejects the link).
+            val masqueAlpn = if (proto == "masque") (q["alpn"] ?: "h3").trim() else ""
+            if (proto == "masque" && masqueAlpn !in setOf("h2", "h3")) return null
             Parsed(
                 proto = proto,
                 addr = addr,
                 port = port,
                 id = user,
-                net = type,
+                net = if (proto == "masque") "masque" else type,
                 // 1.0.1.18 (M5): trojan:// links in the common
                 // trojan-gfw shape omit security= — but a Trojan server
                 // IS a TLS server, so a missing value must mean TLS,
                 // not plaintext.
-                tls = q["security"] ?: if (proto == "trojan") "tls" else "",
+                tls = q["security"] ?: if (proto == "trojan" || proto == "masque") "tls" else "",
                 sni = q["sni"] ?: q["host"] ?: "",
                 path = q["path"] ?: "",
                 host = q["host"] ?: "",
                 flow = q["flow"] ?: "",
                 serviceName = q["serviceName"] ?: "",
-                alpn = q["alpn"] ?: "",
+                alpn = if (proto == "masque") masqueAlpn else q["alpn"] ?: "",
                 // 1.0.1.18 (M7): VLESS Encryption (e.g. the mlkem768
                 // strings 3x-ui writes) — the outbound used to hardcode
                 // "none", so encrypted servers rejected the client.
@@ -348,6 +488,24 @@ object XrayConfig {
                 kcpSeed = q["seed"] ?: "",
                 // 1.0.5 (PattNG finalMask): raw finalMask JSON on the link.
                 finalMaskJson = q["finalmask"] ?: "",
+                // 1.0.6 (PattNG P76): cp (curvePreferences) / esr
+                // ("1" = enableSessionResumption) / tut
+                // (tcpUserTimeout, ms) — FmtBase query params, read
+                // for every scheme. Gecko: obfs + packet-size range;
+                // "none" clears the obfs type (PattNG Hysteria2Fmt).
+                curvePreferences = q["cp"] ?: "",
+                enableSessionResumption = q["esr"] == "1",
+                tcpUserTimeout = q["tut"]?.toIntOrNull()?.takeIf { it > 0 } ?: 0,
+                hyObfs = q["obfs"]?.takeIf { !it.equals("none", ignoreCase = true) } ?: "",
+                hyMinPacketSize = q["minPacketSize"] ?: "",
+                hyMaxPacketSize = q["maxPacketSize"] ?: "",
+                // 1.0.6 (PattNG P76 MasqueFmt): the WARP private key
+                // is the userinfo (Parsed.id); publickey / address /
+                // dns / headers ride as query params.
+                masqueWarpPublicKey = q["publickey"] ?: "",
+                masqueLocalAddress = q["address"] ?: "",
+                masqueRemoteDns = q["dns"] ?: "",
+                masqueHeaders = q["headers"] ?: "",
             )
         } catch (_: Exception) {
             null
@@ -504,7 +662,15 @@ object XrayConfig {
                 put("security", "tls")
                 putJsonObject("tlsSettings") {
                     put("serverName", p.sni.ifEmpty { p.addr })
-                    put("fingerprint", p.fp.ifEmpty { "chrome" })
+                    // 1.0.6 (PattNG P76, MASQUE over HTTP/3): the fork
+                    // dials with Go crypto/tls, which takes no
+                    // fingerprint and no cipherSuites — emitting them
+                    // is harmless but PattNG drops them, so do the
+                    // same. curvePreferences DOES apply on h3.
+                    val masqueH3 = p.proto == "masque" && p.alpn.trim() != "h2"
+                    if (!masqueH3) {
+                        put("fingerprint", p.fp.ifEmpty { "chrome" })
+                    }
                     if (p.alpn.isNotEmpty()) {
                         putJsonArray("alpn") { p.alpn.split(",").forEach { add(JsonPrimitive(it.trim())) } }
                     }
@@ -518,9 +684,20 @@ object XrayConfig {
                     // so any profile, chain or Auto group with a `cs`
                     // link could not connect at all.
                     val suites = p.cipherSuites.split(",").map { it.trim() }.filter { it.isNotEmpty() }
-                    if (suites.isNotEmpty()) {
+                    if (!masqueH3 && suites.isNotEmpty()) {
                         put("cipherSuites", suites.joinToString(":"))
                     }
+                    // 1.0.6 (PattNG P76, 1cc8e433): curvePreferences
+                    // (array) right after cipherSuites, and
+                    // enableSessionResumption only when true. The
+                    // fork takes curvePreferences only with a
+                    // fingerprint of "unsafe" (Go TLS) — otherwise it
+                    // ignores them, it does not fail the config.
+                    val curves = p.curvePreferences.split(",").map { it.trim() }.filter { it.isNotEmpty() }
+                    if (curves.isNotEmpty()) {
+                        putJsonArray("curvePreferences") { curves.forEach { add(JsonPrimitive(it)) } }
+                    }
+                    if (p.enableSessionResumption) put("enableSessionResumption", true)
                     // 3.2.9 (PattNG FmtBase/CoreOutboundBuilder): ECH +
                     // pinning. echConfigList is the pinned base64 ECH
                     // config list; echOutbound is the raw JSON of the
@@ -685,6 +862,34 @@ object XrayConfig {
                         }
                     )
                 }
+                // 1.0.6 (PattNG P76, toOutboundMasque): masqueSettings
+                // with host/path, request headers (a JSON object with
+                // string values only — an invalid value drops the
+                // headers instead of failing the outbound, unlike
+                // PattNG which returns null), and the WARP object when
+                // either key is set (private key = link userinfo).
+                "masque" -> putJsonObject("masqueSettings") {
+                    if (p.host.isNotBlank()) put("host", p.host)
+                    if (p.path.isNotBlank()) put("path", p.path)
+                    p.masqueHeaders.takeIf { it.isNotBlank() }?.let { raw ->
+                        (runCatching { Json.parseToJsonElement(raw) }.getOrNull() as? JsonObject)
+                            ?.takeIf { obj -> obj.values.all { it is JsonPrimitive && it.isString } }
+                            ?.let { obj ->
+                                putJsonObject("headers") {
+                                    obj.forEach { (k, v) -> put(k, (v as JsonPrimitive).content) }
+                                }
+                            }
+                    }
+                    if (p.id.isNotEmpty() || p.masqueWarpPublicKey.isNotEmpty()) {
+                        putJsonObject("warp") {
+                            put("privateKey", p.id)
+                            put("publicKey", p.masqueWarpPublicKey)
+                            putJsonArray("address") {
+                                masqueLocalAddresses(p, settings).forEach { add(JsonPrimitive(it)) }
+                            }
+                        }
+                    }
+                }
             }
             // 1.0.5 (PattNG finalMask): the profile's own finalMask
             // JSON wins over every generated mask; otherwise emit
@@ -724,7 +929,16 @@ object XrayConfig {
         // streamSettings.sockopt — the outbound object itself has no
         // "sockopt" field, and an unknown key there is silently ignored
         // (the hop would then dial its server directly).
-        val sockopt: JsonObject? = dialerProxy?.let { dp -> buildJsonObject { put("dialerProxy", dp) } }
+        // 1.0.6 (PattNG P76 TcpUserTimeoutRule): sockopt is built
+        // whenever a chain hop exists OR a TCP user timeout applies
+        // (TCP only — never for WireGuard/Hysteria2, never for KCP).
+        val timeout = TcpUserTimeoutRule.valueOf(p)
+        val sockopt: JsonObject? = if (dialerProxy != null || timeout != null) {
+            buildJsonObject {
+                if (dialerProxy != null) put("dialerProxy", dialerProxy)
+                if (timeout != null) put("tcpUserTimeout", timeout)
+            }
+        } else null
         val stream = streamSettings(p, settings).let { base ->
             if (sockopt != null) JsonObject(base + ("sockopt" to sockopt)) else base
         }
@@ -738,8 +952,9 @@ object XrayConfig {
             // drops muxed Vision with "common/mux: unexpected network
             // TCP" (3x-ui #6418), so the tunnel comes up with zero
             // traffic — and never on SOCKS/HTTP outbounds, where mux
-            // is meaningless.
-            if (settings.muxEnabled && p.proto !in setOf("socks", "http") &&
+            // is meaningless. 1.0.6 (PattNG P76): never on MASQUE
+            // either (PattNG forces muxEnabled = false for it).
+            if (settings.muxEnabled && p.proto !in setOf("socks", "http", "masque") &&
                 p.flow !in setOf("xtls-rprx-vision", "xtls-rprx-vision-udp443")
             ) {
                 putJsonObject("mux") {
@@ -892,6 +1107,14 @@ object XrayConfig {
                             val alpn = p.alpn.ifEmpty { "h3" }
                             alpn.split(",").forEach { add(JsonPrimitive(it.trim())) }
                         }
+                        // 1.0.6 (PattNG P76): curvePreferences +
+                        // enableSessionResumption ride the Hysteria2
+                        // tlsSettings too (same TlsSettingsBean).
+                        val curves = p.curvePreferences.split(",").map { it.trim() }.filter { it.isNotEmpty() }
+                        if (curves.isNotEmpty()) {
+                            putJsonArray("curvePreferences") { curves.forEach { add(JsonPrimitive(it)) } }
+                        }
+                        if (p.enableSessionResumption) put("enableSessionResumption", true)
                         // 3.2.9: allowInsecure is removed in this core —
                         // never emitted (see streamSettings). Pinning and
                         // ECH fields are honoured when the link carries
@@ -922,6 +1145,17 @@ object XrayConfig {
                                     put("type", "salamander")
                                     putJsonObject("settings") {
                                         put("password", p.obfsPassword)
+                                        // 1.0.6 (PattNG P76, gecko):
+                                        // gecko is NOT a separate mask
+                                        // type — the same salamander mask
+                                        // with a packetSize range
+                                        // "<min>-<max>" (defaults 512 /
+                                        // 1200, like Hysteria2Fmt).
+                                        if (isGeckoHy(p)) {
+                                            val min = p.hyMinPacketSize.toIntOrNull() ?: 512
+                                            val max = p.hyMaxPacketSize.toIntOrNull() ?: 1200
+                                            put("packetSize", "$min-$max")
+                                        }
                                     }
                                 })
                             }
@@ -981,6 +1215,43 @@ object XrayConfig {
                 if (sockopt != null) {
                     putJsonObject("streamSettings") { put("sockopt", sockopt) }
                 }
+            }
+            // 1.0.6 (PattNG P76, toOutboundMasque): protocol "masque",
+            // settings address/port/remoteDNS (IP literals only —
+            // remoteDnsServers validates, with the defaults as
+            // fallback). streamSettings (network "masque" +
+            // masqueSettings + tlsSettings) comes from withProxy.
+            "masque" -> withProxy {
+                put("protocol", "masque")
+                putJsonObject("settings") {
+                    put("address", p.addr)
+                    put("port", p.port)
+                    putJsonArray("remoteDNS") {
+                        masqueRemoteDnsServers(p, settings).forEach { add(JsonPrimitive(it)) }
+                    }
+                }
+            }
+            // 1.0.6 (PattNG P76, CustomOutboundFmt): one outbound
+            // object, stored as-written. The JSON goes in verbatim —
+            // only the tag is forced, and a chain hop's dialerProxy
+            // is merged into its streamSettings.sockopt (the
+            // asWritten step: the app's changes on top of the
+            // written JSON, nothing else). build() does NOT take
+            // the whole-config shortcut for this proto — it falls
+            // through to assemble() with the normal inbounds.
+            "custom-outbound" -> {
+                val raw = runCatching { Json.parseToJsonElement(p.customOutboundJson) }
+                    .getOrNull() as? JsonObject ?: return null
+                val merged = raw.toMutableMap()
+                merged["tag"] = JsonPrimitive(tag)
+                if (sockopt != null) {
+                    val existing = (raw["streamSettings"] as? JsonObject)?.toMutableMap() ?: mutableMapOf()
+                    val existingSockopt = (existing["sockopt"] as? JsonObject)?.toMutableMap() ?: mutableMapOf()
+                    sockopt.forEach { (k, v) -> existingSockopt[k] = v }
+                    existing["sockopt"] = JsonObject(existingSockopt)
+                    merged["streamSettings"] = JsonObject(existing)
+                }
+                JsonObject(merged)
             }
             else -> null
         }
