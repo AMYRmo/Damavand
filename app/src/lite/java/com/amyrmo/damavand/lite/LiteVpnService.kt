@@ -1180,8 +1180,20 @@ class LiteVpnService : VpnService() {
                 val memberProfiles = links.mapIndexedNotNull { i, link ->
                     profiles.firstOrNull { it.link == link }?.id?.let { "proxy@$i" to it }
                 }.toMap()
+                // 1.0.12: every member of one subscription shares its
+                // name, so "AMYR -> AMYR" in the failover log hides
+                // which server actually failed. When a name repeats
+                // among the members, append the member's address.
+                val nameCounts = memberProfiles.values.mapNotNull { pid ->
+                    profiles.firstOrNull { it.id == pid }?.name
+                }.groupingBy { it }.eachCount()
                 autoMemberNames = memberProfiles.entries.associate { (tag, pid) ->
-                    pid to (profiles.firstOrNull { it.id == pid }?.name ?: pid)
+                    val p = profiles.firstOrNull { it.id == pid }
+                    pid to when {
+                        p == null -> pid
+                        (nameCounts[p.name] ?: 0) > 1 && p.address.isNotBlank() -> "${p.name} • ${p.address}"
+                        else -> p.name
+                    }
                 }
                 AutoSelect.prepare(autoId ?: AutoSelectIds.ALL, memberProfiles)
             } catch (_: Exception) {
@@ -1626,6 +1638,11 @@ class LiteVpnService : VpnService() {
             var lastTime = System.currentTimeMillis()
             var tick = 0
             var probeFailStreak = 0
+            // 1.0.12: session volume when the current probe-fail streak
+            // started — the probe goes through the CURRENT Auto pick, so
+            // during a failover storm it can fail while other members
+            // still carry traffic.
+            var probeFailBytes = -1L
             val pm = getSystemService(POWER_SERVICE) as PowerManager
             while (running && connected && sessionGen.get() == gen) {
                 val screenOn = pm.isInteractive
@@ -1692,25 +1709,50 @@ class LiteVpnService : VpnService() {
                             probePingMs = probe
                             if (profilePingMs <= 0) pingMs = probe
                             probeFailStreak = 0
+                            probeFailBytes = -1L
                         } else {
+                            if (probeFailStreak == 0) probeFailBytes = totalDown + totalUp
                             probeFailStreak++
+                            // 1.0.12: how many Auto members are still
+                            // alive, so the next log shows whether the
+                            // probe is failing on a dead group or on a
+                            // storm between live members.
+                            val alive = if (autoMode) AutoSelect.session.value?.status?.members?.let { ms ->
+                                ms.count { it.health == AutoSelect.Health.Alive } to ms.size
+                            } else null
                             AppLog.e(
                                 "LiteVpnService",
-                                "tunnel probe failed ($probeFailStreak/3)"
+                                "tunnel probe failed ($probeFailStreak/3" +
+                                    (alive?.let { ", alive ${it.first}/${it.second}" } ?: "") + ")"
                             )
                             if (probeFailStreak >= 3) {
-                                // Tunnel up but carrying nothing: drop
-                                // it (reconnect once with kill-switch,
-                                // else stop) instead of showing a fake
-                                // "connected" with zero stats.
-                                AppLog.e(
-                                    "LiteVpnService",
-                                    "probe failing 3x — dropping tunnel"
-                                )
-                                // 1.0.4 (B-2): only the CURRENT session's
-                                // poller may drop the tunnel.
-                                if (sessionGen.get() == gen) onTunnelDropped()
-                                break
+                                if (totalDown + totalUp > probeFailBytes) {
+                                    // 1.0.12: traffic flowed during the
+                                    // streak — the tunnel is alive, the
+                                    // probe just kept landing on dead
+                                    // picks. Keep the tunnel instead of
+                                    // dropping it (the old rule dropped
+                                    // a working tunnel mid-storm).
+                                    AppLog.e(
+                                        "LiteVpnService",
+                                        "probe failing but traffic flowing — keeping tunnel"
+                                    )
+                                    probeFailStreak = 0
+                                    probeFailBytes = -1L
+                                } else {
+                                    // Tunnel up but carrying nothing: drop
+                                    // it (reconnect once with kill-switch,
+                                    // else stop) instead of showing a fake
+                                    // "connected" with zero stats.
+                                    AppLog.e(
+                                        "LiteVpnService",
+                                        "probe failing 3x — dropping tunnel"
+                                    )
+                                    // 1.0.4 (B-2): only the CURRENT session's
+                                    // poller may drop the tunnel.
+                                    if (sessionGen.get() == gen) onTunnelDropped()
+                                    break
+                                }
                             }
                         }
                     }
